@@ -817,12 +817,12 @@
     const p=getPatient(pid); if(!p)return;
     const s=p.sessions[num-1]; if(!s || s.status==='completed')return;
     showModal(`Programar sesión ${num}`,`${p.name} · Sesión ${num} de 6`,
-      `<form id="sessionForm" class="form-grid"><div class="field"><label for="sessionDate">Fecha de la cita *</label><input type="date" id="sessionDate" name="date" required min="${todayISO()}" value="${esc(s.date&&daysUntil(s.date)>=0?s.date:todayISO())}"></div>
+      `<form id="sessionForm" class="form-grid"><div class="field"><label for="sessionDate">Fecha de la cita *</label><input type="date" id="sessionDate" name="date" required value="${esc(s.date||todayISO())}"></div>
       <div class="field"><label for="sessionTime">Hora de inicio *</label><input type="time" id="sessionTime" name="time" required value="${esc(s.time||'09:00')}"></div>
       <div class="field full"><label for="sessionAreas">ÁREA O ÁREAS A DEPILAR *</label><input id="sessionAreas" name="areas" maxlength="220" required autocomplete="off" placeholder="Ej.: Axilas, piernas completas y rostro" value="${esc(s.areas||'')}"><span class="areas-hint">Podés escribir una o varias, separadas por comas, o seleccionar las opciones rápidas.</span>${areaChips(s.areas)}</div>
       <div class="field"><label for="sessionDuration">Duración prevista (minutos) *</label><input type="number" id="sessionDuration" name="duration" min="5" max="480" step="5" required value="${esc(s.plannedMinutes||45)}"></div>
       <div class="field"><label>Horario estimado</label><div id="endTimePreview" class="session-summary" aria-live="polite">—</div></div>
-      <div class="field full"><span class="small-note">La duración prevista ayuda a evitar cruces de horario. Cuando marcás la sesión como realizada, podrás registrar cuánto tiempo tomó realmente. Las alertas aparecen cuando falten 2 días o 1 día.</span></div></form>`,
+      <div class="field full"><span class="small-note">La duración prevista ayuda a evitar cruces de horario. Una cita pasada aparecerá como vencida hasta marcarla realizada. Las alertas de próximas citas aparecen cuando falten 2 días o 1 día.</span></div></form>`,
       `<button class="btn" data-action="open-patient" data-id="${esc(pid)}">Volver</button><button class="btn" type="submit" name="afterSave" value="stay" form="sessionForm">Guardar cita ${icon('check',15)}</button><button class="btn primary" type="submit" name="afterSave" value="pay" form="sessionForm">Guardar y registrar pago ${icon('wallet',14)}</button>`,true);
     const updateEnd=()=> {const time=$('#sessionTime').value,mins=Number($('#sessionDuration').value),start=timeToMinutes(time);$('#endTimePreview').textContent=Number.isFinite(start)&&mins>=5&&mins<=480&&start+mins<=1440?formatInterval(time,mins):'Verificá hora y duración';};
     $('#sessionTime').addEventListener('input',updateEnd);$('#sessionDuration').addEventListener('input',updateEnd);updateEnd();
@@ -833,7 +833,7 @@
     $('#sessionForm').addEventListener('submit',e=>{
       e.preventDefault(); const f=new FormData(e.currentTarget); const date=String(f.get('date')||''),time=String(f.get('time')||'');
       const areas=String(f.get('areas')||'').trim().slice(0,220),duration=asMinutes(f.get('duration'));
-      if(!date||!time||daysUntil(date)<0) {alert('Elegí una fecha válida a partir de hoy.'); return;}
+      if(!date||!time) {alert('Elegí una fecha y hora válidas.'); return;}
       if(!areas) {alert('Indicá el área o las áreas a depilar.'); return;}
       if(!duration||timeToMinutes(time)+duration>1440){alert('Elegí una duración válida que termine dentro del mismo día.');return;}
       const start=timeToMinutes(time),end=start+duration;
