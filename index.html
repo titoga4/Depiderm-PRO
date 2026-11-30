@@ -152,6 +152,15 @@
     .modal-body { padding: 23px 27px; }
     .modal-foot { padding: 18px 27px 24px; display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; border-top: 1px solid var(--line); }
     .detail-notes { white-space: pre-wrap; font-size: 12px; color: #777771; line-height: 1.7; }
+    .alert-tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-bottom:15px; }
+    .alert-tab { display:flex; align-items:center; justify-content:space-between; gap:10px; width:100%; padding:15px 18px; border:1px solid; border-radius:12px; font-size:12px; font-weight:850; text-align:left; background:#fff; }
+    .alert-tab.scheduled { color:var(--green); border-color:#cfe2d4; background:var(--green-bg); }
+    .alert-tab.unscheduled { color:var(--red); border-color:#eccbc7; background:var(--red-bg); }
+    .alert-tab[aria-selected="true"] { box-shadow:0 0 0 2px currentColor; }
+    .alert-tab-count { display:inline-flex; align-items:center; justify-content:center; min-width:25px; height:25px; padding:0 7px; border-radius:8px; background:rgba(255,255,255,.8); }
+    .alert-tab-panel { margin-bottom:15px; }
+    .alert-entry.orange { background:#fffaf0; border-left:4px solid var(--amber); }
+    .alert-entry.scheduled .alert-body strong { color:var(--green); }
     .alert-list-stack { display: grid; gap: 15px; }
     .alert-group { padding: 0 0 4px; }
     .alert-group .panel-head { padding: 18px 24px; }
@@ -627,6 +636,7 @@
   function validPercent(n) { return Number.isFinite(Number(n)) ? Math.min(100,Math.max(0,Number(n))) : 0; }
   let settings={posPct:0,bankPct:0,tasaCeroPct:0};
   let view = 'dashboard';
+  let alertsTab = 'scheduled';
   let search = '';
   let filter = 'all';
   let monthDate = new Date(); monthDate.setDate(1);
@@ -688,6 +698,7 @@
   }  const pendingPatients = () => patients.filter(needsScheduling);
   const todaysAppointments = () => allAppointments().filter(a=>a.days===0);
   const allUpcoming = () => allAppointments().filter(a=>a.days>=0).sort((a,b)=> `${a.session.date}T${a.session.time}`.localeCompare(`${b.session.date}T${b.session.time}`));
+  const patientsWithoutScheduledAppointment = () => patients.filter(p=>doneCount(p)<6&&upcoming(p).length===0);
   function patientStatus(p) {
     if (doneCount(p)===6) return {text:'Tratamiento completo',cls:'green'};
     if (needsScheduling(p)) return {text:'Pendiente de programar',cls:'red'};
@@ -761,23 +772,39 @@
     ];
   }
   function alertRow(a) {
-    const red=a.type==='pending'||a.type==='debt';
-    const clr=red?'':a.type==='overdue'?'amber':'green';
-    const action=a.type==='pending'?'schedule-next':a.type==='debt'?'pay-charge':'open-patient';
-    const label=a.type==='pending'?'Agendar siguiente sesión':a.type==='debt'?'Registrar abono':'Ver expediente';
-    return `<div class="alert-entry"><span class="alert-dot ${clr}">${icon(red?'alert':a.type==='overdue'?'clock':'bell')}</span><div class="alert-body"><strong style="${red?'color:var(--red)':''}">${esc(a.title)}</strong><p>${esc(a.sub)}</p><button class="action" data-action="${action}" data-id="${esc(a.type==='debt'?a.charge.id:a.p.id)}">${label} ${icon('arrow',11)}</button></div></div>`;
+    const urgentTomorrow=a.type==='scheduled'&&a.days===1;
+    const unscheduled=a.type==='unscheduled';
+    const red=unscheduled||a.type==='debt';
+    const clr=urgentTomorrow?'amber':red?'':a.type==='overdue'?'amber':'green';
+    const iconName=urgentTomorrow||a.type==='overdue'?'clock':red?'alert':'calendar';
+    const action=unscheduled?'schedule-next':a.type==='debt'?'pay-charge':'open-patient';
+    const label=unscheduled?'Agendar siguiente sesión':a.type==='debt'?'Registrar abono':'Ver expediente';
+    return `<div class="alert-entry ${urgentTomorrow?'orange':a.type==='scheduled'?'scheduled':''}"><span class="alert-dot ${clr}">${icon(iconName)}</span><div class="alert-body"><strong style="${urgentTomorrow?'color:var(--amber)':red?'color:var(--red)':''}">${esc(a.title)}</strong><p>${esc(a.sub)}</p><button class="action" data-action="${action}" data-id="${esc(a.type==='debt'?a.charge.id:a.p.id)}">${label} ${icon('arrow',11)}</button></div></div>`;
   }
   function renderAlerts() {
-    const all = makeAlerts();
-    const pending = all.filter(a=>a.type==='pending'), debts=all.filter(a=>a.type==='debt'),expired=all.filter(a=>a.type==='overdue');
-    return `${notice}<div class="page-head"><div><h1>Alertas y seguimiento.</h1><p class="subtitle">Las alertas de próxima sesión y los saldos pendientes siguen visibles hasta resolverlos.</p></div><button class="btn" data-action="enable-notifications">${icon('bell')} Activar avisos del navegador</button></div>
+    const debts=openCharges().map(ch=>({type:'debt',p:getPatient(ch.patientId),charge:ch,title:'PENDIENTE DE PAGO',sub:`${getPatient(ch.patientId)?.name||ch.patientName} · ${dollars(chargeBalanceCents(ch)/100)} por cobrar · ${ch.concept}`}));
+    const expired=overdueAppointments().map(a=>({type:'overdue',p:a.patient,s:a.session,title:'Cita vencida',sub:`${a.patient.name} · Sesión ${a.session.n} · ${prettyDate(a.session.date)}`}));
+    const scheduled=allUpcoming().map(a=>({type:'scheduled',p:a.patient,s:a.session,days:a.days,title:a.days===1?'RECORDAR CITA DE MAÑANA':a.days===0?'CITA PROGRAMADA PARA HOY':'CITA PROGRAMADA',sub:`${a.patient.name} · Sesión ${a.session.n} · ${prettyDate(a.session.date)} a las ${a.session.time} · Tel. ${a.patient.phone||'sin teléfono registrado'}`}));
+    const unscheduled=patientsWithoutScheduledAppointment().map(p=>{
+      const deadline=followUpDeadline(p);
+      const detail=doneCount(p)>0?`${plural(doneCount(p),'sesión')} realizadas. ${deadline.countdown}`:'Todavía no tiene su primera cita agendada.';
+      const past=overdue(p).length?' Tiene una cita vencida sin registrar como realizada.':'';
+      return {type:'unscheduled',p,title:'SIN CITA PROGRAMADA',sub:`${p.name} · ${detail}${past}`};
+    });
+    const active=alertsTab==='scheduled'?scheduled:unscheduled;
+    const activeTitle=alertsTab==='scheduled'?'CITAS PROGRAMADAS':'SIN CITAS PROGRAMADAS';
+    const activeEmpty=alertsTab==='scheduled'?'No hay citas programadas por mostrar.':'Todas las pacientes tienen una cita programada o completaron su tratamiento.';
+    return `${notice}<div class="page-head"><div><h1>Alertas y seguimiento.</h1><p class="subtitle">Citas próximas, recordatorios y pacientes que aún necesitan agendar.</p></div><button class="btn" data-action="enable-notifications">${icon('bell')} Activar avisos del navegador</button></div>
       <div class="metrics" style="grid-template-columns:repeat(2,minmax(0,1fr))">
-        ${metric('Sin próxima sesión',pending.length,'alert','Pendientes permanentes',true)}
         ${metric('Citas vencidas',expired.length,'clock','Requieren revisión')}
         ${currentRole==='maestro'?metric('Pendiente de pago',dollars(openBalance()),'wallet',`${debts.length} cuentas por cobrar`,true):metric('Cobros pendientes',debts.length,'wallet','Cuentas que requieren seguimiento',true)}
       </div>
+      <div class="alert-tabs" role="tablist" aria-label="Alertas de citas">
+        <button type="button" class="alert-tab scheduled" role="tab" aria-selected="${alertsTab==='scheduled'}" data-alert-tab="scheduled"><span>CITAS PROGRAMADAS</span><span class="alert-tab-count">${allUpcoming().length}</span></button>
+        <button type="button" class="alert-tab unscheduled" role="tab" aria-selected="${alertsTab==='unscheduled'}" data-alert-tab="unscheduled"><span>SIN CITAS PROGRAMADAS</span><span class="alert-tab-count">${patientsWithoutScheduledAppointment().length}</span></button>
+      </div>
+      <section class="panel alert-group alert-tab-panel" role="tabpanel"><div class="panel-head"><div><h2>${activeTitle} ${pill(active.length,alertsTab==='scheduled'?'green':'red')}</h2><p>${alertsTab==='scheduled'?'Las citas de mañana se resaltan en anaranjado para recordar a la paciente.':'Estas pacientes permanecen en rojo hasta que tengan una próxima cita.'}</p></div></div>${active.length?active.map(alertRow).join(''):empty(alertsTab==='scheduled'?'calendar':'alert',activeEmpty)}</section>
       <div class="alert-list-stack">
-        ${alertGroup('Sin próxima cita','Cuenta regresiva al fin del mes siguiente a la última sesión; la alerta permanece hasta agendar',pending,'No hay pacientes pendientes de programar.')}
         ${alertGroup('Pendientes de pago','Saldos que permanecen en rojo hasta pagarse por completo',debts,'No hay saldos pendientes de pago.')}
         ${alertGroup('Citas vencidas','Citas pasadas que aún no figuran como realizadas',expired,'No hay citas vencidas.')}
       </div><p class="small-note" style="margin-top:15px">Los avisos siempre aparecen dentro del panel. Las notificaciones del navegador se comprueban cuando el sistema está abierto y el navegador las permite. Para alertas automáticas con el sitio cerrado será necesario un servicio en línea.</p>`;
@@ -1144,7 +1171,8 @@
     try{localStorage.setItem(NOTIFICATION_KEY,JSON.stringify(compact));}catch{}
   }
   document.addEventListener('click',e=>{
-    const btn=e.target.closest('[data-view], [data-action]');if(!btn)return;
+    const btn=e.target.closest('[data-view], [data-action], [data-alert-tab]');if(!btn)return;
+    if(btn.dataset.alertTab){alertsTab=btn.dataset.alertTab;render();return;}
     if(btn.dataset.view){view=btn.dataset.view;render();return;}
     const action=btn.dataset.action, pid=btn.dataset.id,num=Number(btn.dataset.num);
     if(action==='new-patient')return patientForm();
