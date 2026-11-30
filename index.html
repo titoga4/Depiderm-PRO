@@ -273,7 +273,7 @@
       <p class="auth-subtitle">Una agenda, una caja y el seguimiento completo de los tratamientos.</p>
       <form id="loginForm" class="auth-form">
         <label for="loginUser">Usuario</label>
-        <input id="loginUser" name="username" autocomplete="username" value="ADMIN" placeholder="ADMIN o correo autorizado" required>
+        <input id="loginUser" name="username" autocomplete="username" value="ADMIN" placeholder="ADMIN, usuario1 o correo autorizado" required>
         <label for="loginPass">Contraseña</label>
         <input id="loginPass" name="password" type="password" autocomplete="current-password" placeholder="Tu contraseña de acceso" required>
         <button class="auth-submit" id="loginButton" type="submit">Ingresar a DEPIDERMWEB</button>
@@ -499,8 +499,8 @@
     });
     document.getElementById('resetPasswordButton').addEventListener('click',async()=>{
       const username=String(document.getElementById('loginUser').value||'').trim().toLowerCase();
-      const email=username==='admin'?ONLINE_CONFIG.adminEmail:username;
-      if(!email.includes('@')){authMessage('Escribe el correo de la cuenta que necesita crear o cambiar su contraseña.');return;}
+      const email=username==='admin'?ONLINE_CONFIG.adminEmail:username==='usuario1'?'chichoblak@yahoo.es':username;
+      if(!email.includes('@')){authMessage('Escribe ADMIN, usuario1 o el correo de la cuenta que necesita crear o cambiar su contraseña.');return;}
       const button=document.getElementById('resetPasswordButton');button.disabled=true;authMessage('Enviando enlace…');
       try{
         const {error}=await onlineClient.auth.resetPasswordForEmail(email,{redirectTo:window.location.origin+window.location.pathname});
@@ -539,8 +539,8 @@
       event.preventDefault();
       const username=String(document.getElementById('loginUser').value||'').trim().toLowerCase();
       const password=document.getElementById('loginPass').value;
-      const loginEmail=username==='admin'?ONLINE_CONFIG.adminEmail:username;
-      if(!loginEmail.includes('@')){authMessage('Ingresá ADMIN o el correo autorizado de Supabase.');return;}
+      const loginEmail=username==='admin'?ONLINE_CONFIG.adminEmail:username==='usuario1'?'chichoblak@yahoo.es':username;
+      if(!loginEmail.includes('@')){authMessage('Ingresá ADMIN, usuario1 o el correo autorizado de Supabase.');return;}
       const button=document.getElementById('loginButton');button.disabled=true;authMessage('Verificando acceso…');
       try {
         const {data,error}=await onlineClient.auth.signInWithPassword({email:loginEmail,password});
