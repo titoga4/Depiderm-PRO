@@ -270,7 +270,7 @@
       <p class="auth-subtitle">Una agenda, una caja y el seguimiento completo de los tratamientos.</p>
       <form id="loginForm" class="auth-form">
         <label for="loginUser">Usuario</label>
-        <input id="loginUser" name="username" autocomplete="username" value="Admin" required>
+        <input id="loginUser" name="username" autocomplete="username" value="ADMIN" placeholder="ADMIN o correo autorizado" required>
         <label for="loginPass">Contraseña</label>
         <input id="loginPass" name="password" type="password" autocomplete="current-password" placeholder="Tu contraseña de acceso" required>
         <button class="auth-submit" id="loginButton" type="submit">Ingresar a DEPIDERMWEB</button>
@@ -314,6 +314,7 @@
   const ONLINE_CONFIG = window.DEPIDERM_CONFIG || {};
   let onlineClient = null;
   let onlineReady = false;
+  let currentRole = null;
   let currentRevision = 0;
   let saveTimer = null;
   let saving = false;
@@ -321,6 +322,7 @@
   let conflict = false;
   let lastSaveError = false;
   let realtimeChannel = null;
+  let syncPollTimer = null;
   const EMPTY_STATE = () => ({patients:[],payments:[],charges:[],settings:{posPct:0,bankPct:0,tasaCeroPct:0}});
   function syncLabel(text, kind='') {
     const el=document.getElementById('syncStatus');
@@ -348,7 +350,8 @@
     const expected=currentRevision;
     syncLabel('Sincronizando…','busy');
     try {
-      const {data,error}=await onlineClient.rpc('save_depiderm_state',{p_payload:snapshot,p_expected_revision:expected});
+      const saveRpc=currentRole==='operativo'?'save_depiderm_operational_state':'save_depiderm_master_state';
+      const {data,error}=await onlineClient.rpc(saveRpc,{p_payload:snapshot,p_expected_revision:expected});
       if(error)throw error;
       currentRevision=Number(data);
       lastSaveError=false;
@@ -390,8 +393,7 @@
     if(!onlineReady||!onlineClient||(!force&&(dirty||saving||conflict)))return;
     if(!force && document.querySelector('#modalMount .modal')) return;
     try {
-      const {data,error}=await onlineClient.from('depiderm_workspace')
-        .select('revision,payload').eq('id',1).single();
+      const {data,error}=await onlineClient.rpc('load_depiderm_workspace');
       if(error)throw error;
       if(force || Number(data.revision)!==currentRevision) {
         currentRevision=Number(data.revision);
@@ -409,34 +411,31 @@
     toast('Datos recientes cargados. Revisá y repetí el cambio que no se guardó.');
   }
   function authMessage(msg) { document.getElementById('authError').textContent=msg||''; }
-  async function showLoggedIn(user){
-    const {data:existing,error:readError}=await onlineClient.from('depiderm_workspace')
-      .select('revision,payload').eq('id',1).maybeSingle();
+  async function showLoggedIn(user, expectedRole){
+    const {data:role,error:roleError}=await onlineClient.rpc('depiderm_current_role');
+    if(roleError)throw roleError;
+    if(!['maestro','operativo'].includes(role))throw new Error('La cuenta no tiene un rol de DEPIDERMWEB asignado.');
+    if(expectedRole&&role!==expectedRole)throw new Error('El usuario y el rol asignado no coinciden.');
+    currentRole=role;
+    const {data:workspace,error:readError}=await onlineClient.rpc('load_depiderm_workspace');
     if(readError)throw readError;
-    let workspace=existing;
-    if(!workspace){
-      const {data:initial,error:initError}=await onlineClient.from('depiderm_workspace')
-        .insert({id:1,owner_id:user.id,payload:EMPTY_STATE()}).select('revision,payload').single();
-      if(initError)throw new Error('No se pudo inicializar el espacio compartido. Revisá los permisos de Supabase. '+initError.message);
-      workspace=initial;
-    }
+    if(!workspace||!Number.isFinite(Number(workspace.revision)))throw new Error('Supabase devolvió un estado de trabajo inválido.');
     onlineReady=true;
     currentRevision=Number(workspace.revision);
     document.getElementById('authScreen').hidden=true;
     document.getElementById('appRoot').hidden=false;
+    document.querySelector('[data-view="payments"]').hidden=currentRole!=='maestro';
     applyCloudPayload(workspace.payload);
     syncLabel('Sincronizado');
-    if(!realtimeChannel){
-      realtimeChannel=onlineClient.channel('depiderm-shared-agenda')
-        .on('postgres_changes',{event:'UPDATE',schema:'public',table:'depiderm_workspace',filter:'id=eq.1'},()=>pullCloudState())
-        .subscribe();
-    }
+    if(!syncPollTimer)syncPollTimer=setInterval(()=>{if(onlineReady&&!dirty&&!saving)pullCloudState();},15000);
   }
   async function logoutOnline() {
     if(dirty || saving){alert('Tenés cambios sin guardar. Verificá la conexión antes de cerrar sesión.');return;}
     onlineReady=false;
     if(realtimeChannel){await onlineClient.removeChannel(realtimeChannel);realtimeChannel=null;}
+    if(syncPollTimer){clearInterval(syncPollTimer);syncPollTimer=null;}
     await onlineClient.auth.signOut();
+    currentRole=null;
     patients=[];payments=[];charges=[];settings={posPct:0,bankPct:0,tasaCeroPct:0};
     document.getElementById('appRoot').hidden=true;
     document.getElementById('content').replaceChildren();
@@ -465,17 +464,19 @@
     });
     document.getElementById('loginForm').addEventListener('submit',async event=>{
       event.preventDefault();
-      const username=String(document.getElementById('loginUser').value||'').trim();
+      const username=String(document.getElementById('loginUser').value||'').trim().toLowerCase();
       const password=document.getElementById('loginPass').value;
-      if(username.toLowerCase()!=='admin'){authMessage('El usuario debe ser Admin.');return;}
+      const loginEmail=username==='admin'?ONLINE_CONFIG.adminEmail:username;
+      if(!loginEmail.includes('@')){authMessage('Ingresá ADMIN o el correo autorizado de Supabase.');return;}
       const button=document.getElementById('loginButton');button.disabled=true;authMessage('Verificando acceso…');
       try {
-        const {data,error}=await onlineClient.auth.signInWithPassword({email:ONLINE_CONFIG.adminEmail,password});
+        const {data,error}=await onlineClient.auth.signInWithPassword({email:loginEmail,password});
         if(error)throw error;
-        await showLoggedIn(data.user);
+        await showLoggedIn(data.user,username==='admin'?'maestro':null);
         document.getElementById('loginPass').value='';authMessage('');
       }catch(error){
-        authMessage('No se pudo ingresar. Revisá el usuario, la contraseña y la configuración de Supabase.');
+        onlineReady=false;document.getElementById('appRoot').hidden=true;await onlineClient.auth.signOut();currentRole=null;
+        authMessage('No se pudo ingresar. Revisá el usuario, la contraseña y el rol asignado en Supabase.');
         console.warn('Login:',error.message);
       }finally{button.disabled=false;}
     });
@@ -568,13 +569,14 @@
     return data.filter(x=>x&&typeof x==='object'&&x.id&&x.patientId&&Number(x.total)>0).map(x=>({
       id:String(x.id),patientId:String(x.patientId),patientName:String(x.patientName||''),
       session:Math.max(0,Math.min(6,Number(x.session)||0)),total:usd(x.total),
+      paidCents:Number.isFinite(Number(x.paidCents))?Math.max(0,Math.round(Number(x.paidCents))):null,
       createdAt:String(x.createdAt||todayISO()),concept:String(x.concept||'Tratamiento')
     }));
   }
   const paidTotal = arr => arr.reduce((sum,x)=>sum+Number(x.amount||0),0);
   const netTotal = arr => arr.reduce((sum,x)=>sum+Number(x.net??x.amount??0),0);
   const feeTotal = arr => arr.reduce((sum,x)=>sum+Number(x.feePos||0)+Number(x.feeBank||0)+Number(x.feeTasaCero||0),0);
-  const chargePaidCents = ch => payments.filter(x=>x.chargeId===ch.id).reduce((n,x)=>n+cents(x.amount),0);
+  const chargePaidCents = ch => ch.paidCents!==null&&ch.paidCents!==undefined?Math.max(0,Math.round(Number(ch.paidCents)||0)):payments.filter(x=>x.chargeId===ch.id).reduce((n,x)=>n+cents(x.amount),0);
   const chargeBalanceCents = ch => Math.max(0,cents(ch.total)-chargePaidCents(ch));
   const openCharges = () => charges.filter(ch=>chargeBalanceCents(ch)>0 && patients.some(p=>p.id===ch.patientId));
   const patientCharges = pid => charges.filter(ch=>ch.patientId===pid);
@@ -619,9 +621,10 @@
   }
   const initials = n => n.trim().split(/\s+/).slice(0,2).map(s=>s[0]?.toUpperCase()||'').join('');
   const pill = (text,cls='neutral') => `<span class="pill ${cls}">${esc(text)}</span>`;
-  const notice = `<div class="notice"><strong>DEPIDERMWEB en línea:</strong> agenda y caja compartidas. Las alertas se muestran dentro del sistema; las notificaciones con la página cerrada requieren configurar un servicio de avisos adicional.</div>`;
+  const notice = `<div class="notice"><strong>DEPIDERMWEB en línea:</strong> agenda y expedientes compartidos. Las alertas se muestran dentro del sistema; las notificaciones con la página cerrada requieren configurar un servicio de avisos adicional.</div>`;
   function render() {
     if (!onlineReady) return;
+    if(currentRole==='operativo'&&view==='payments')view='dashboard';
     $('#dateTop').textContent = new Intl.DateTimeFormat('es-SV',{weekday:'long',day:'numeric',month:'long'}).format(new Date());
     const titles = {dashboard:'Resumen general',agenda:'Agenda de citas',patients:'Pacientes',alerts:'Alertas y pendientes',payments:'Control de caja'};
     $('#topbarTitle').textContent = titles[view];
@@ -645,15 +648,15 @@
       <div class="hero">
         <div><div class="eyebrow">DEPIDERMWEB · ORGANIZACIÓN INTELIGENTE</div><h1>Todo en orden. Todo a tiempo.</h1>
         <p>Una experiencia de atención cuidada, desde la primera cita hasta la última sesión.</p>
-        <div class="stat-inline">${plural(patients.length,'paciente')} · ${in7} citas en los próximos 7 días · ${plural(payments.length,'pago')} registrado${payments.length===1?'':'s'}</div></div>
+        <div class="stat-inline">${plural(patients.length,'paciente')} · ${in7} citas en los próximos 7 días${currentRole==='maestro'?` · ${plural(payments.length,'pago')} registrado${payments.length===1?'':'s'}`:''}</div></div>
         <div class="hero-actions"><button class="btn" data-action="new-patient">${icon('plus')} Ingresar paciente</button><button class="btn ghost" data-view="agenda">${icon('calendar')} Abrir agenda</button></div>
       </div>
-      ${critical?`<div class="alert-banner"><span>${icon('alert',16)} <strong>${critical} asuntos requieren seguimiento:</strong> ${pendingPatients().length} sin próxima cita, ${overdueAppointments().length} citas vencidas y ${openCharges().length} cobros pendientes (${dollars(openBalance())}).</span><button data-view="alerts">Revisar pendientes ${icon('arrow',12)}</button></div>`:''}
+      ${critical?`<div class="alert-banner"><span>${icon('alert',16)} <strong>${critical} asuntos requieren seguimiento:</strong> ${pendingPatients().length} sin próxima cita, ${overdueAppointments().length} citas vencidas y ${openCharges().length} cobros pendientes${currentRole==='maestro'?` (${dollars(openBalance())})`:''}.</span><button data-view="alerts">Revisar pendientes ${icon('arrow',12)}</button></div>`:''}
       <div class="metrics">
         ${metric('Citas para hoy',todaysAppointments().length,'calendar','Sesiones programadas')}
         ${metric('Próximos recordatorios',reminderAppointments().length,'bell','Avisos a 2 y 1 día')}
         ${metric('Pendientes de programar',pendingPatients().length,'alert','Seguimiento permanente',true)}
-        ${metric('Ingresos netos del mes',dollars(netTotal(monthPayments())),'wallet',period)}
+        ${currentRole==='maestro'?metric('Ingresos netos del mes',dollars(netTotal(monthPayments())),'wallet',period):''}
       </div>
       <div class="dashboard-grid">
         <section class="panel"><div class="panel-head"><div><h2>Próximas citas</h2><p>Agenda priorizada por fecha y hora</p></div><button class="text-link" data-view="agenda">Ver agenda ${icon('arrow',13)}</button></div>
@@ -663,8 +666,8 @@
       </div>
       <div class="section-row"><h2>Tu centro de operaciones</h2><span class="chip">${icon('spark',14)} En línea · v1.0</span></div>
       <div class="bottom-mini">
-        <div class="action-card"><div><h3>Caja del negocio</h3><p>Ingresos, pagos y control del movimiento diario</p></div><button class="btn sm" data-view="payments">Abrir caja ${icon('arrow',13)}</button></div>
-        <div class="action-card"><div><h3>Respaldo de datos</h3><p>Exportá una copia de seguridad de los datos</p></div><button class="btn sm" data-action="backup">${icon('download',14)} Respaldar</button></div>
+        ${currentRole==='maestro'?`<div class="action-card"><div><h3>Caja del negocio</h3><p>Ingresos, pagos y control del movimiento diario</p></div><button class="btn sm" data-view="payments">Abrir caja ${icon('arrow',13)}</button></div>`:''}
+        ${currentRole==='maestro'?`<div class="action-card"><div><h3>Respaldo de datos</h3><p>Exportá una copia de seguridad de los datos</p></div><button class="btn sm" data-action="backup">${icon('download',14)} Respaldar</button></div>`:''}
       </div>`;
   }
   function metric(label,value,ic,sub,urgent=false) {
@@ -698,7 +701,7 @@
         ${metric('Sin próxima sesión',pending.length,'alert','Pendientes permanentes',true)}
         ${metric('Citas vencidas',expired.length,'clock','Requieren revisión')}
         ${metric('En 2 y 1 día',reminders.length,'bell','Recordatorios próximos')}
-        ${metric('Pendiente de pago',dollars(openBalance()),'wallet',`${debts.length} cuentas por cobrar`,true)}
+        ${currentRole==='maestro'?metric('Pendiente de pago',dollars(openBalance()),'wallet',`${debts.length} cuentas por cobrar`,true):metric('Cobros pendientes',debts.length,'wallet','Cuentas que requieren seguimiento',true)}
       </div>
       <div class="alert-list-stack">
         ${alertGroup('Sin próxima cita','Cuenta regresiva al fin del mes siguiente a la última sesión; la alerta permanece hasta agendar',pending,'No hay pacientes pendientes de programar.')}
@@ -871,6 +874,7 @@
     else patientDetail(pid);
   }
   function renderPayments() {
+    if(currentRole!=='maestro')return `${notice}<div class="page-head"><div><h1>Acceso restringido.</h1><p class="subtitle">La Caja está disponible solo para el usuario Maestro.</p></div></div>`;
     const m=monthPayments(), open=openCharges();
     const history=[...payments].sort((a,b)=>b.date.localeCompare(a.date)).slice(0,80);
     const lastSeven=Array.from({length:7},(_,i)=>({date:addDays(todayISO(),i-6)}));
@@ -967,8 +971,8 @@
     amount.addEventListener('input',()=>refreshPrice());
     method.addEventListener('change',()=>refreshPrice());
     availableCharges();refreshPrice(true);
-    $('#paymentForm').addEventListener('submit',e=>{
-      e.preventDefault();const f=new FormData(e.currentTarget),p=getPatient(String(f.get('patientId')||''));
+    $('#paymentForm').addEventListener('submit',async e=>{
+      e.preventDefault();try{const f=new FormData(e.currentTarget),p=getPatient(String(f.get('patientId')||''));
       const paid=usd(f.get('amount')),date=String(f.get('date')||''),payMode=String(f.get('mode'));
       if(!p || !Number.isFinite(paid) || paid<=0 || paid>999999 || !/^\d{4}-\d{2}-\d{2}$/.test(date)){alert('Revisá el paciente, importe recibido y fecha.');return;}
       const paymentMethod=String(f.get('method')||'Efectivo');
@@ -981,19 +985,34 @@
       if(f.get('coverage')==='total'&&cents(paid)!==owed){alert('En pago total, el monto recibido debe cubrir todo el saldo.');return;}
       if(f.get('coverage')==='partial'&&cents(paid)>=owed){alert('En pago parcial, el monto debe ser menor que el saldo.');return;}
       if(payMode==='new'){
-        selected={id:id(),patientId:p.id,patientName:p.name,createdAt:date,total:owed/100,
+        selected={id:id(),patientId:p.id,patientName:p.name,createdAt:date,total:owed/100,paidCents:0,
           session:Math.max(0,Math.min(6,Number(f.get('session'))||0)),concept:String(f.get('concept')||'Tratamiento').trim().slice(0,140)||'Tratamiento'};
         charges.push(selected);saveCharges();
       }
       const fees=feeFor(paid,pos,bank,tasaCeroPct);
-      payments.push({id:id(),chargeId:selected.id,patientId:p.id,patientName:p.name,session:selected.session,
+      const payment={id:id(),chargeId:selected.id,patientId:p.id,patientName:p.name,session:selected.session,
         amount:paid,date,method:paymentMethod,concept:payMode==='existing'?'Abono · '+selected.concept:selected.concept,
-        posPct:pos,bankPct:bank,tasaCeroPct,feePos:fees.feePos,feeBank:fees.feeBank,feeTasaCero:fees.feeTasaCero,net:fees.net});
-      savePayments();closeModal();render();
+        posPct:pos,bankPct:bank,tasaCeroPct,feePos:fees.feePos,feeBank:fees.feeBank,feeTasaCero:fees.feeTasaCero,net:fees.net};
+      if(currentRole==='operativo'){
+        if(payMode==='new'){
+          if(saveTimer){clearTimeout(saveTimer);saveTimer=null;}
+          await flushCloudSave();
+          if(dirty||lastSaveError)throw new Error('No se pudo guardar el cobro pendiente antes del pago.');
+        }
+        const {data,error}=await onlineClient.rpc('record_depiderm_payment',{p_payment:payment});
+        if(error)throw error;
+        currentRevision=Number(data.revision);
+        selected.paidCents=Number(data.paidCents)||0;
+      }else{
+        payments.push(payment);savePayments();
+      }
+      closeModal();render();
       toast(chargeBalanceCents(selected)>0?`Pago parcial registrado. Falta cobrar ${dollars(chargeBalanceCents(selected)/100)}.`:'Pago total registrado. Saldo cancelado.');
+      }catch(error){console.error('No se pudo guardar el cobro:',error);toast('No se pudo registrar el cobro. Revisá la conexión e intentá de nuevo.');}
     });
   }
   function backupData() {
+    if(currentRole!=='maestro'){toast('El respaldo financiero está disponible solo para Maestro.');return;}
     const content={app:'DEPIDERM ADMIN',version:5,exportedAt:new Date().toISOString(),patients,payments,charges,settings};
     const blob=new Blob([JSON.stringify(content,null,2)],{type:'application/json'});
     const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`DEPIDERM_respaldo_privado_${todayISO()}.json`;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -1129,6 +1148,7 @@
 </script>
 </body>
 </html>
+
 
 
 
