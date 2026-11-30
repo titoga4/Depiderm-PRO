@@ -130,6 +130,15 @@
     .info label { display: block; font-size: 10px; color: #9b9992; margin-bottom: 8px; font-weight: 650; }
     .info div { font-size: 13px; font-weight: 700; overflow-wrap: anywhere; }
     .sessions { display: grid; gap: 11px; padding: 20px 23px; }
+    .treatment-plans { display:grid; gap:14px; padding:0 18px 18px; }
+    .treatment-card { overflow:hidden; border:1px solid var(--line); border-radius:13px; background:#fff; }
+    .treatment-head { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:16px 19px 0; }
+    .treatment-head h3 { margin:0; color:var(--ink); font-size:15px; }
+    .treatment-head p,.treatment-section-title p { margin:5px 0 0; color:#8d8a84; font-size:11px; line-height:1.5; }
+    .treatment-card .sessions { padding:14px 18px; }
+    .treatment-section-title { display:flex; align-items:center; justify-content:space-between; gap:14px; padding:21px 23px 15px; }
+    .treatment-section-title h3 { margin:0; font-size:17px; }
+    @media (max-width:600px) { .treatment-head,.treatment-section-title { align-items:flex-start; flex-direction:column; } .treatment-plans { padding:0 10px 12px; } .treatment-card .sessions { padding:13px 10px; } }
     .session { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); border-radius: 11px; padding: 14px; }
     .session-number { background: #f2f0ec; color: #837a72; border-radius: 9px; width: 34px; height: 34px; font-size: 12px; font-weight: 800; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
     .session.done .session-number { color: var(--green); background: var(--green-bg); }
@@ -618,17 +627,30 @@
   const areaSuggestions = ['Axilas','Piernas','Rostro','Brazos','Espalda','Pecho','Abdomen','Bikini'];
   const areaChips = (selected='') => `<div class="area-chips" aria-label="Áreas sugeridas">${areaSuggestions.map(a=>{const active=String(selected).split(/[,;]+/).map(t=>t.trim().toLocaleLowerCase('es')).includes(a.toLocaleLowerCase('es'));return `<button type="button" class="area-chip ${active?'active':''}" aria-pressed="${active}" data-action="toggle-area" data-area="${esc(a)}">${esc(a)}</button>`;}).join('')}</div>`;
 
+  function normalizeSessionList(items) {
+    return freshSessions().map((s,i)=>{
+      const original=Array.isArray(items)?items[i]:null;
+      if(!original||!['pending','scheduled','completed'].includes(original.status))return s;
+      return {n:i+1,date:String(original.date||''),time:String(original.time||''),status:original.status,areas:String(original.areas||'').slice(0,220),plannedMinutes:asMinutes(original.plannedMinutes),actualMinutes:asMinutes(original.actualMinutes)};
+    });
+  }
+  function inferInitialTreatmentName(sessions) {
+    const recorded=(sessions||[]).find(s=>s&&s.areas);
+    const parts=String(recorded?.areas||'').split(/[,;]+/).map(x=>x.trim()).filter(Boolean);
+    return parts.length===1&&parts[0].length<=60?parts[0]:'Tratamiento inicial';
+  }
   function normalizeClients(data) {
     if (!Array.isArray(data)) return [];
-    return data.filter(x => x && typeof x === 'object').map(x => ({
-      id: String(x.id||id()), name: String(x.name||'Sin nombre'), age: Number(x.age)||0,
-      phone: String(x.phone||''), notes: String(x.notes||''), createdAt: String(x.createdAt||todayISO()),
-      sessions: freshSessions().map((s,i) => {
-        const original = Array.isArray(x.sessions) ? x.sessions[i] : null;
-        if (!original || !['pending','scheduled','completed'].includes(original.status)) return s;
-        return {n:i+1,date:String(original.date||''),time:String(original.time||''),status:original.status,areas:String(original.areas||'').slice(0,220),plannedMinutes:asMinutes(original.plannedMinutes),actualMinutes:asMinutes(original.actualMinutes)};
-      })
-    }));
+    return data.filter(x=>x&&typeof x==='object').map(x=>{
+      const legacy=normalizeSessionList(x.sessions);
+      const treatments=(Array.isArray(x.treatments)?x.treatments:[]).map((t,i)=>({
+        id:String(t?.id||('treatment_'+(i+1))),
+        name:String(t?.name||'Tratamiento').trim().slice(0,60)||'Tratamiento',
+        sessions:normalizeSessionList(t?.sessions)
+      }));
+      if(!treatments.length)treatments.push({id:'main',name:inferInitialTreatmentName(legacy),sessions:legacy});
+      return {id:String(x.id||id()),name:String(x.name||'Sin nombre'),age:Number(x.age)||0,phone:String(x.phone||''),notes:String(x.notes||''),createdAt:String(x.createdAt||todayISO()),sessions:legacy,treatments};
+    });
   }
   let patients = [];
   let payments = [];
@@ -644,7 +666,7 @@
   const $ = sel => document.querySelector(sel);
   // All patient, appointment and financial records are stored only in Supabase.
   // The browser never writes those records to localStorage.
-  const save = () => scheduleCloudSave();
+  const save = () => { patients.forEach(p=>{const primary=Array.isArray(p.treatments)?p.treatments.find(t=>t.id==='main')||p.treatments[0]:null;if(primary)p.sessions=primary.sessions;});scheduleCloudSave(); };
   const savePayments = () => scheduleCloudSave();
   const saveCharges = () => scheduleCloudSave();
   const saveSettings = () => scheduleCloudSave();
@@ -676,34 +698,38 @@
   const monthPayments = () => payments.filter(x=>x.date.slice(0,7)===currentMonth());
   const todayPayments = () => payments.filter(x=>x.date===todayISO());
   const toast = message => { const box=$('#toastMount');box.innerHTML=`<div class="toast" role="status">${esc(message)}</div>`;setTimeout(()=>box.innerHTML='',4000); };
-  const doneCount = p => p.sessions.filter(s => s.status==='completed').length;
-  const upcoming = p => p.sessions.filter(s => s.status==='scheduled' && s.date && daysUntil(s.date)>=0).sort((a,b)=>`${a.date}T${a.time}`.localeCompare(`${b.date}T${b.time}`));
-  const overdue = p => p.sessions.filter(s => s.status==='scheduled' && s.date && daysUntil(s.date)<0);
-  const needsScheduling = p => doneCount(p)>0 && doneCount(p)<6 && !p.sessions.some(s=>s.status==='scheduled');
-  const nextAppointment = p => upcoming(p)[0] || null;
-  const allAppointments = () => patients.flatMap(p=>p.sessions.filter(s=>s.status==='scheduled'&&s.date).map(s=>({patient:p,session:s,days:daysUntil(s.date)})));
-  const reminderAppointments = () => allAppointments().filter(a=>a.days===1||a.days===2).sort((a,b)=>a.days-b.days);
-  const overdueAppointments = () => allAppointments().filter(a=>a.days<0).sort((a,b)=>a.days-b.days);
-  function followUpDeadline(p) {
-    const completed=p.sessions.filter(s=>s.status==='completed'&&s.date).sort((a,b)=>a.date.localeCompare(b.date));
-    const latest=completed[completed.length-1];
-    const base=latest?.date||todayISO();
-    const [year,month]=base.split('-').map(Number);
-    const end=new Date(year,month+1,0);
-    const date=`${end.getFullYear()}-${String(end.getMonth()+1).padStart(2,'0')}-${String(end.getDate()).padStart(2,'0')}`;
-    const monthName=new Intl.DateTimeFormat('es-SV',{month:'long'}).format(end);
-    const daysLeft=daysUntil(date);
-    const countdown=daysLeft>1?`Faltan ${daysLeft} días para fin de ${monthName}.`:daysLeft===1?`Falta 1 día para fin de ${monthName}.`:daysLeft===0?`Hoy termina ${monthName}.`:`${monthName} terminó hace ${Math.abs(daysLeft)} días.`;
+  function treatmentPlans(p) {
+    if(!Array.isArray(p.treatments)||!p.treatments.length)p.treatments=[{id:'main',name:inferInitialTreatmentName(p.sessions),sessions:normalizeSessionList(p.sessions)}];
+    return p.treatments;
+  }
+  const treatmentFor=(p,treatmentId='main')=>treatmentPlans(p).find(t=>t.id===treatmentId)||treatmentPlans(p)[0];
+  const sessionsFor=(p,treatmentId='main')=>treatmentFor(p,treatmentId)?.sessions||[];
+  const doneCount=(p,treatmentId=null)=>treatmentId?sessionsFor(p,treatmentId).filter(s=>s.status==='completed').length:treatmentPlans(p).reduce((n,t)=>n+t.sessions.filter(s=>s.status==='completed').length,0);
+  const upcoming=p=>treatmentPlans(p).flatMap(t=>t.sessions.filter(s=>s.status==='scheduled'&&s.date&&daysUntil(s.date)>=0).map(s=>({...s,treatmentId:t.id,treatmentName:t.name}))).sort((a,b)=>(a.date+'T'+a.time).localeCompare(b.date+'T'+b.time));
+  const overdue=p=>treatmentPlans(p).flatMap(t=>t.sessions.filter(s=>s.status==='scheduled'&&s.date&&daysUntil(s.date)<0).map(s=>({...s,treatmentId:t.id,treatmentName:t.name})));
+  const needsScheduling=p=>treatmentPlans(p).some(t=>t.sessions.some(s=>s.status!=='completed')&&!t.sessions.some(s=>s.status==='scheduled'));
+  const nextAppointment=p=>upcoming(p)[0]||null;
+  const allAppointments=()=>patients.flatMap(p=>treatmentPlans(p).flatMap(t=>t.sessions.filter(s=>s.status==='scheduled'&&s.date).map(s=>({patient:p,session:{...s,treatmentId:t.id,treatmentName:t.name},days:daysUntil(s.date)}))));
+  const reminderAppointments=()=>allAppointments().filter(a=>a.days===1||a.days===2).sort((a,b)=>a.days-b.days);
+  const overdueAppointments=()=>allAppointments().filter(a=>a.days<0).sort((a,b)=>a.days-b.days);
+  function followUpDeadline(p,treatmentId=null) {
+    const list=treatmentId?sessionsFor(p,treatmentId):treatmentPlans(p).flatMap(t=>t.sessions);
+    const completed=list.filter(s=>s.status==='completed'&&s.date).sort((a,b)=>a.date.localeCompare(b.date));
+    const latest=completed[completed.length-1],base=latest?.date||todayISO(),[year,month]=base.split('-').map(Number),end=new Date(year,month+1,0);
+    const date=year+'-'+String(end.getMonth()+1).padStart(2,'0')+'-'+String(end.getDate()).padStart(2,'0');
+    const monthName=new Intl.DateTimeFormat('es-SV',{month:'long'}).format(end),daysLeft=daysUntil(date);
+    const countdown=daysLeft>1?'Faltan '+daysLeft+' días para fin de '+monthName+'.':daysLeft===1?'Falta 1 día para fin de '+monthName+'.':daysLeft===0?'Hoy termina '+monthName+'.':monthName+' terminó hace '+Math.abs(daysLeft)+' días.';
     return {date,monthName,daysLeft,countdown};
-  }  const pendingPatients = () => patients.filter(needsScheduling);
-  const todaysAppointments = () => allAppointments().filter(a=>a.days===0);
-  const allUpcoming = () => allAppointments().filter(a=>a.days>=0).sort((a,b)=> `${a.session.date}T${a.session.time}`.localeCompare(`${b.session.date}T${b.session.time}`));
-  const patientsWithoutScheduledAppointment = () => patients.filter(p=>doneCount(p)<6&&upcoming(p).length===0);
+  }
+  const pendingPatients=()=>patients.filter(needsScheduling);
+  const todaysAppointments=()=>allAppointments().filter(a=>a.days===0);
+  const allUpcoming=()=>allAppointments().filter(a=>a.days>=0).sort((a,b)=>(a.session.date+'T'+a.session.time).localeCompare(b.session.date+'T'+b.session.time));
+  const patientsWithoutScheduledAppointment=()=>patients.filter(p=>treatmentPlans(p).some(t=>doneCount(p,t.id)<6&&upcoming(p).every(s=>s.treatmentId!==t.id)));
   function patientStatus(p) {
-    if (doneCount(p)===6) return {text:'Tratamiento completo',cls:'green'};
-    if (needsScheduling(p)) return {text:'Pendiente de programar',cls:'red'};
-    if (overdue(p).length) return {text:'Cita vencida',cls:'amber'};
-    if (nextAppointment(p)) return {text:'Con cita programada',cls:'green'};
+    if(treatmentPlans(p).every(t=>doneCount(p,t.id)===6))return {text:'Tratamiento completo',cls:'green'};
+    if(needsScheduling(p))return {text:'Pendiente de programar',cls:'red'};
+    if(overdue(p).length)return {text:'Cita vencida',cls:'amber'};
+    if(nextAppointment(p))return {text:'Con cita programada',cls:'green'};
     return {text:'Sin citas aún',cls:'neutral'};
   }
   const initials = n => n.trim().split(/\s+/).slice(0,2).map(s=>s[0]?.toUpperCase()||'').join('');
@@ -762,64 +788,58 @@
   function empty(ic,text) { return `<div class="empty">${icon(ic,27)}<div>${esc(text)}</div></div>`; }
   function appointmentRow(a) {
     const {patient:p,session:s,days} = a;
-    return `<div class="entry"><span class="avatar">${esc(initials(p.name))}</span><div class="entry-main"><strong>${esc(p.name)}</strong><small>Sesión ${s.n} de 6 · ${esc(p.phone)}</small><small class="session-extra">${esc(s.areas||'Áreas sin registrar')}${s.plannedMinutes?` · ${s.plannedMinutes} min previstos`:''}</small></div><div class="entry-right"><strong>${days===0?'Hoy':days===1?'Mañana':shortDate(s.date)}</strong><small>${esc(s.plannedMinutes?formatInterval(s.time,s.plannedMinutes):s.time||'Sin hora')}</small><button class="text-link" data-action="open-patient" data-id="${esc(p.id)}" style="font-size:10px;padding:6px 0 0">Ver paciente</button></div></div>`;
+    return `<div class="entry"><span class="avatar">${esc(initials(p.name))}</span><div class="entry-main"><strong>${esc(p.name)}</strong><small>${esc(s.treatmentName||'Tratamiento')} · Sesión ${s.n} de 6 · ${esc(p.phone)}</small><small class="session-extra">${esc(s.areas||'Áreas sin registrar')}${s.plannedMinutes?` · ${s.plannedMinutes} min previstos`:''}</small></div><div class="entry-right"><strong>${days===0?'Hoy':days===1?'Mañana':shortDate(s.date)}</strong><small>${esc(s.plannedMinutes?formatInterval(s.time,s.plannedMinutes):s.time||'Sin hora')}</small><button class="text-link" data-action="open-patient" data-id="${esc(p.id)}" style="font-size:10px;padding:6px 0 0">Ver paciente</button></div></div>`;
   }
   function makeAlerts() {
     return [
-      ...pendingPatients().map(p=>{const deadline=followUpDeadline(p);return {type:'pending',p,deadline,title:'SIN PRÓXIMA CITA',sub:`${p.name} · ${plural(doneCount(p),'sesión')} realizadas. ${deadline.countdown} Sigue pendiente hasta agendar.`};}),
+      ...patients.flatMap(p=>treatmentPlans(p).filter(t=>doneCount(p,t.id)<6&&!upcoming(p).some(s=>s.treatmentId===t.id)).map(t=>({type:'pending',p,treatmentId:t.id,title:'SIN CITA · '+t.name,sub:p.name+' · '+(doneCount(p,t.id)?plural(doneCount(p,t.id),'sesión')+' realizadas. '+followUpDeadline(p,t.id).countdown:'Primera sesión pendiente de agendar.')}))),
       ...openCharges().map(ch=>({type:'debt',p:getPatient(ch.patientId),charge:ch,title:'PENDIENTE DE PAGO',sub:`${getPatient(ch.patientId)?.name||ch.patientName} · ${dollars(chargeBalanceCents(ch)/100)} por cobrar · ${ch.concept}`})),
       ...overdueAppointments().map(a=>({type:'overdue',p:a.patient,s:a.session,title:'Cita vencida',sub:`${a.patient.name} · Sesión ${a.session.n} · ${prettyDate(a.session.date)}`}))
     ];
   }
   function alertRow(a) {
-    const urgentTomorrow=a.type==='scheduled'&&a.days===1;
-    const unscheduled=a.type==='unscheduled';
-    const red=unscheduled||a.type==='debt';
+    const urgentTomorrow=a.type==='scheduled'&&a.days===1,unscheduled=a.type==='unscheduled'||a.type==='pending',red=unscheduled||a.type==='debt';
     const clr=urgentTomorrow?'amber':red?'':a.type==='overdue'?'amber':'green';
     const iconName=urgentTomorrow||a.type==='overdue'?'clock':red?'alert':'calendar';
     const action=unscheduled?'schedule-next':a.type==='debt'?'pay-charge':'open-patient';
     const label=unscheduled?'Agendar siguiente sesión':a.type==='debt'?'Registrar abono':'Ver expediente';
-    return `<div class="alert-entry ${urgentTomorrow?'orange':a.type==='scheduled'?'scheduled':''}"><span class="alert-dot ${clr}">${icon(iconName)}</span><div class="alert-body"><strong style="${urgentTomorrow?'color:var(--amber)':red?'color:var(--red)':''}">${esc(a.title)}</strong><p>${esc(a.sub)}</p><button class="action" data-action="${action}" data-id="${esc(a.type==='debt'?a.charge.id:a.p.id)}">${label} ${icon('arrow',11)}</button></div></div>`;
+    return `<div class="alert-entry ${urgentTomorrow?'orange':a.type==='scheduled'?'scheduled':''}"><span class="alert-dot ${clr}">${icon(iconName)}</span><div class="alert-body"><strong style="${urgentTomorrow?'color:var(--amber)':red?'color:var(--red)':''}">${esc(a.title)}</strong><p>${esc(a.sub)}</p><button class="action" data-action="${action}" data-id="${esc(a.type==='debt'?a.charge.id:a.p.id)}" ${unscheduled&&a.treatmentId?`data-treatment="${esc(a.treatmentId)}"`:''}>${label} ${icon('arrow',11)}</button></div></div>`;
   }
   function renderAlerts() {
     const debts=openCharges().map(ch=>({type:'debt',p:getPatient(ch.patientId),charge:ch,title:'PENDIENTE DE PAGO',sub:`${getPatient(ch.patientId)?.name||ch.patientName} · ${dollars(chargeBalanceCents(ch)/100)} por cobrar · ${ch.concept}`}));
-    const expired=overdueAppointments().map(a=>({type:'overdue',p:a.patient,s:a.session,title:'Cita vencida',sub:`${a.patient.name} · Sesión ${a.session.n} · ${prettyDate(a.session.date)}`}));
-    const scheduled=allUpcoming().map(a=>({type:'scheduled',p:a.patient,s:a.session,days:a.days,title:a.days===1?'RECORDAR CITA DE MAÑANA':a.days===0?'CITA PROGRAMADA PARA HOY':'CITA PROGRAMADA',sub:`${a.patient.name} · Sesión ${a.session.n} · ${prettyDate(a.session.date)} a las ${a.session.time} · Tel. ${a.patient.phone||'sin teléfono registrado'}`}));
-    const unscheduled=patientsWithoutScheduledAppointment().map(p=>{
-      const deadline=followUpDeadline(p);
-      const detail=doneCount(p)>0?`${plural(doneCount(p),'sesión')} realizadas. ${deadline.countdown}`:'Todavía no tiene su primera cita agendada.';
-      const past=overdue(p).length?' Tiene una cita vencida sin registrar como realizada.':'';
-      return {type:'unscheduled',p,title:'SIN CITA PROGRAMADA',sub:`${p.name} · ${detail}${past}`};
-    });
+    const expired=overdueAppointments().map(a=>({type:'overdue',p:a.patient,s:a.session,title:'Cita vencida · ${a.session.treatmentName}',sub:`${a.patient.name} · Sesión ${a.session.n} · ${prettyDate(a.session.date)}`}));
+    const scheduled=allUpcoming().map(a=>({type:'scheduled',p:a.patient,s:a.session,days:a.days,title:a.days===1?'RECORDAR CITA DE MAÑANA':a.days===0?'CITA PROGRAMADA PARA HOY':'CITA PROGRAMADA',sub:`${a.patient.name} · ${a.session.treatmentName} · Sesión ${a.session.n} · ${prettyDate(a.session.date)} a las ${a.session.time} · Tel. ${a.patient.phone||'sin teléfono registrado'}`}));
+    const unscheduled=patients.flatMap(p=>treatmentPlans(p).filter(t=>doneCount(p,t.id)<6&&!upcoming(p).some(s=>s.treatmentId===t.id)).map(t=>{
+      const deadline=followUpDeadline(p,t.id),done=doneCount(p,t.id),past=overdue(p).some(s=>s.treatmentId===t.id)?' Tiene una cita vencida sin registrar como realizada.':'';
+      return {type:'unscheduled',p,treatmentId:t.id,title:'SIN CITA · '+t.name,sub:p.name+' · '+(done?plural(done,'sesión')+' realizada'+(done===1?'':'s')+'. '+deadline.countdown:'Primera sesión pendiente de agendar.')+past};
+    }));
     const active=alertsTab==='scheduled'?scheduled:unscheduled;
     const activeTitle=alertsTab==='scheduled'?'CITAS PROGRAMADAS':'SIN CITAS PROGRAMADAS';
-    const activeEmpty=alertsTab==='scheduled'?'No hay citas programadas por mostrar.':'Todas las pacientes tienen una cita programada o completaron su tratamiento.';
-    return `${notice}<div class="page-head"><div><h1>Alertas y seguimiento.</h1><p class="subtitle">Citas próximas, recordatorios y pacientes que aún necesitan agendar.</p></div><button class="btn" data-action="enable-notifications">${icon('bell')} Activar avisos del navegador</button></div>
+    const activeEmpty=alertsTab==='scheduled'?'No hay citas programadas por mostrar.':'Todas las zonas tienen su próxima cita agendada o completaron su tratamiento.';
+    return `${notice}<div class="page-head"><div><h1>Alertas y seguimiento.</h1><p class="subtitle">Cada tratamiento se sigue por zona; las citas de mañana quedan destacadas para recordar.</p></div><button class="btn" data-action="enable-notifications">${icon('bell')} Activar avisos del navegador</button></div>
       <div class="metrics" style="grid-template-columns:repeat(2,minmax(0,1fr))">
         ${metric('Citas vencidas',expired.length,'clock','Requieren revisión')}
         ${currentRole==='maestro'?metric('Pendiente de pago',dollars(openBalance()),'wallet',`${debts.length} cuentas por cobrar`,true):metric('Cobros pendientes',debts.length,'wallet','Cuentas que requieren seguimiento',true)}
       </div>
       <div class="alert-tabs" role="tablist" aria-label="Alertas de citas">
-        <button type="button" class="alert-tab scheduled" role="tab" aria-selected="${alertsTab==='scheduled'}" data-alert-tab="scheduled"><span>CITAS PROGRAMADAS</span><span class="alert-tab-count">${allUpcoming().length}</span></button>
-        <button type="button" class="alert-tab unscheduled" role="tab" aria-selected="${alertsTab==='unscheduled'}" data-alert-tab="unscheduled"><span>SIN CITAS PROGRAMADAS</span><span class="alert-tab-count">${patientsWithoutScheduledAppointment().length}</span></button>
+        <button type="button" class="alert-tab scheduled" role="tab" aria-selected="${alertsTab==='scheduled'}" data-alert-tab="scheduled"><span>CITAS PROGRAMADAS</span><span class="alert-tab-count">${scheduled.length}</span></button>
+        <button type="button" class="alert-tab unscheduled" role="tab" aria-selected="${alertsTab==='unscheduled'}" data-alert-tab="unscheduled"><span>SIN CITAS PROGRAMADAS</span><span class="alert-tab-count">${unscheduled.length}</span></button>
       </div>
-      <section class="panel alert-group alert-tab-panel" role="tabpanel"><div class="panel-head"><div><h2>${activeTitle} ${pill(active.length,alertsTab==='scheduled'?'green':'red')}</h2><p>${alertsTab==='scheduled'?'Las citas de mañana se resaltan en anaranjado para recordar a la paciente.':'Estas pacientes permanecen en rojo hasta que tengan una próxima cita.'}</p></div></div>${active.length?active.map(alertRow).join(''):empty(alertsTab==='scheduled'?'calendar':'alert',activeEmpty)}</section>
-      <div class="alert-list-stack">
-        ${alertGroup('Pendientes de pago','Saldos que permanecen en rojo hasta pagarse por completo',debts,'No hay saldos pendientes de pago.')}
-        ${alertGroup('Citas vencidas','Citas pasadas que aún no figuran como realizadas',expired,'No hay citas vencidas.')}
-      </div><p class="small-note" style="margin-top:15px">Los avisos siempre aparecen dentro del panel. Las notificaciones del navegador se comprueban cuando el sistema está abierto y el navegador las permite. Para alertas automáticas con el sitio cerrado será necesario un servicio en línea.</p>`;
+      <section class="panel alert-group alert-tab-panel" role="tabpanel"><div class="panel-head"><div><h2>${activeTitle} ${pill(active.length,alertsTab==='scheduled'?'green':'red')}</h2><p>${alertsTab==='scheduled'?'Las citas de mañana aparecen en anaranjado.':'Una paciente puede figurar aquí si necesita agendar una zona adicional.'}</p></div></div>${active.length?active.map(alertRow).join(''):empty(alertsTab==='scheduled'?'calendar':'alert',activeEmpty)}</section>
+      <div class="alert-list-stack">${alertGroup('Pendientes de pago','Saldos que permanecen en rojo hasta pagarse por completo',debts,'No hay saldos pendientes de pago.')}${alertGroup('Citas vencidas','Citas pasadas que aún no figuran como realizadas',expired,'No hay citas vencidas.')}</div>
+      <p class="small-note" style="margin-top:15px">Los avisos del navegador se comprueban con el sistema abierto. Para alertas automáticas con la página cerrada se requiere un servicio de avisos adicional.</p>`;
   }
-  function alertGroup(title,desc,rows,emptyText) {
+    function alertGroup(title,desc,rows,emptyText) {
     return `<section class="panel alert-group"><div class="panel-head"><div><h2>${esc(title)} ${pill(rows.length,rows.length&&title.startsWith('Pendientes')?'red':'neutral')}</h2><p>${esc(desc)}</p></div></div>${rows.length?rows.map(alertRow).join(''):empty('check',emptyText)}</section>`;
   }
   function renderPatients() {
     const query=search.trim().toLocaleLowerCase('es');
-    const filtered=patients.filter(p=>(p.name.toLocaleLowerCase('es').includes(query)||p.phone.toLocaleLowerCase('es').includes(query))&&(filter==='all'||(filter==='pending'&&needsScheduling(p))||(filter==='scheduled'&&upcoming(p).length>0)||(filter==='complete'&&doneCount(p)===6)));
-    return `${notice}<div class="page-head"><div><h1>Pacientes.</h1><p class="subtitle">Expedientes, contacto y seguimiento de hasta seis sesiones.</p></div></div>
+    const filtered=patients.filter(p=>(p.name.toLocaleLowerCase('es').includes(query)||p.phone.toLocaleLowerCase('es').includes(query))&&(filter==='all'||(filter==='pending'&&needsScheduling(p))||(filter==='scheduled'&&upcoming(p).length>0)||(filter==='complete'&&treatmentPlans(p).every(t=>doneCount(p,t.id)===6))));
+    return `${notice}<div class="page-head"><div><h1>Pacientes.</h1><p class="subtitle">Expedientes con tratamientos independientes por cada zona.</p></div></div>
       <div class="toolbar"><label class="search">${icon('search')}<input id="patientSearch" type="search" value="${esc(search)}" placeholder="Buscar por nombre o teléfono" aria-label="Buscar pacientes"></label>
       <select id="patientFilter" class="filter" aria-label="Filtrar pacientes"><option value="all" ${filter==='all'?'selected':''}>Todos los pacientes</option><option value="pending" ${filter==='pending'?'selected':''}>Pendientes de programar</option><option value="scheduled" ${filter==='scheduled'?'selected':''}>Con citas programadas</option><option value="complete" ${filter==='complete'?'selected':''}>Tratamiento completo</option></select></div>
       <section class="panel"><div class="table-wrap"><table><thead><tr><th>Paciente</th><th>Contacto</th><th>Progreso</th><th>Próxima cita</th><th>Estado</th><th></th></tr></thead><tbody>
-      ${filtered.length?filtered.map(p=>{const next=nextAppointment(p),s=patientStatus(p);return `<tr><td><div class="table-name"><span class="avatar">${esc(initials(p.name))}</span><strong>${esc(p.name)}</strong></div></td><td>${esc(p.phone)}</td><td><strong>${doneCount(p)} de 6</strong><div class="progress-track" aria-label="${doneCount(p)} sesiones realizadas"><div class="progress-fill" style="width:${Math.round(doneCount(p)/6*100)}%"></div></div></td><td>${next?`${shortDate(next.date)} · ${esc(next.time)}`:'—'}</td><td>${pill(s.text,s.cls)} ${patientDebtCents(p.id)>0?pill(`Debe ${dollars(patientDebtCents(p.id)/100)}`,'red'):''}</td><td><button class="view-btn" data-action="open-patient" data-id="${esc(p.id)}">Abrir expediente ${icon('arrow',12)}</button></td></tr>`}).join(''):`<tr><td colspan="6">${empty('users','No se encontraron pacientes. Podés registrar una desde «Ingresar paciente».')}</td></tr>`}
+      ${filtered.length?filtered.map(p=>{const next=nextAppointment(p),s=patientStatus(p),total=doneCount(p),maximum=treatmentPlans(p).length*6;return `<tr><td><div class="table-name"><span class="avatar">${esc(initials(p.name))}</span><strong>${esc(p.name)}</strong></div></td><td>${esc(p.phone)}</td><td><strong>${total} de ${maximum}</strong><div class="progress-track" aria-label="${total} de ${maximum} sesiones realizadas"><div class="progress-fill" style="width:${maximum?Math.round(total/maximum*100):0}%"></div></div></td><td>${next?`${shortDate(next.date)} · ${esc(next.time)}`:'—'}</td><td>${pill(s.text,s.cls)} ${patientDebtCents(p.id)>0?pill(`Debe ${dollars(patientDebtCents(p.id)/100)}`,'red'):''}</td><td><button class="view-btn" data-action="open-patient" data-id="${esc(p.id)}">Abrir expediente ${icon('arrow',12)}</button></td></tr>`}).join(''):`<tr><td colspan="6">${empty('users','No se encontraron pacientes. Podés registrar una desde «Ingresar paciente».')}</td></tr>`}
       </tbody></table></div></section>`;
   }
   function renderAgenda() {
@@ -848,129 +868,139 @@
   function closeModal() { $('#modalMount').innerHTML=''; }
   function patientForm(pid) {
     const p=pid?getPatient(pid):null;
-    showModal(p?'Editar paciente':'Ingresar paciente',p?'Actualizá los datos de contacto y observaciones.':'Guardá el expediente; luego podrás transcribir las sesiones ya realizadas y agendar las siguientes.',
+    showModal(p?'Editar paciente':'Ingresar paciente',p?'Actualizá los datos de contacto y observaciones.':'Creá un expediente y agregá su primera zona de tratamiento. Cada zona tendrá su propio avance de seis sesiones.',
       `<form id="patientForm" class="form-grid"><div class="field full"><label for="name">Nombre completo *</label><input id="name" name="name" maxlength="120" required autocomplete="off" value="${esc(p?.name||'')}" placeholder="Nombre y apellido"></div>
       <div class="field"><label for="age">Edad *</label><input id="age" name="age" type="number" min="0" max="120" required value="${p?esc(p.age):''}" placeholder="Años"></div>
       <div class="field"><label for="phone">Número de contacto *</label><input id="phone" name="phone" type="tel" maxlength="30" required autocomplete="off" value="${esc(p?.phone||'')}" placeholder="0000-0000"></div>
-      <div class="field full"><label for="notes">Observaciones</label><textarea name="notes" id="notes" maxlength="2000" placeholder="Notas generales sobre la atención...">${esc(p?.notes||'')}</textarea></div>
-      <div class="field full"><span class="small-note">* Campos obligatorios. En esta versión usá únicamente datos de prueba.</span></div></form>`,
+      ${p?'':`<div class="field full"><label for="initialTreatment">Primera zona de tratamiento *</label><input id="initialTreatment" name="initialTreatment" maxlength="60" required placeholder="Ej.: Bikini" list="treatmentSuggestions"><datalist id="treatmentSuggestions"><option value="Bikini"><option value="Axilas"><option value="Piernas"><option value="Brazos"><option value="Rostro"></datalist>></div>`}
+      <div class="field full"><label for="notes">Observaciones generales</label><textarea name="notes" id="notes" maxlength="2000" placeholder="Notas generales sobre la atención...">${esc(p?.notes||'')}</textarea></div>
+      <div class="field full"><span class="small-note">* Campos obligatorios. Las zonas adicionales se pueden agregar más adelante desde el expediente.</span></div></form>`,
       p?`<button class="btn" data-action="close-modal">Cancelar</button><button class="btn primary" type="submit" form="patientForm">Guardar cambios ${icon('check',14)}</button>`:`<button class="btn" data-action="close-modal">Cancelar</button><button class="btn" type="submit" name="afterSave" value="schedule" form="patientForm">Guardar y agendar ${icon('calendar',14)}</button><button class="btn primary" type="submit" name="afterSave" value="pay" form="patientForm">Guardar y registrar pago ${icon('wallet',14)}</button>`);
-    $('#patientForm').addEventListener('submit', e=>{
-      e.preventDefault();
-      const form=new FormData(e.currentTarget);
+    $('#patientForm').addEventListener('submit',e=>{
+      e.preventDefault();const form=new FormData(e.currentTarget);
       const name=String(form.get('name')||'').trim(),phone=String(form.get('phone')||'').trim(),age=Number(form.get('age'));
-      if(!name||!phone||!Number.isFinite(age)||age<0||age>120) return;
-      if(p){ p.name=name; p.age=age; p.phone=phone; p.notes=String(form.get('notes')||'').trim(); }
-      else { const item={id:id(),name,age,phone,notes:String(form.get('notes')||'').trim(),createdAt:todayISO(),sessions:freshSessions()};patients.push(item);pid=item.id; }
-      save();render();
-      const next=e.submitter?.value;
-      if(next==='schedule'&&!p)sessionForm(pid,1);
+      const initialTreatment=String(form.get('initialTreatment')||'').trim().slice(0,60);
+      if(!name||!phone||!Number.isFinite(age)||age<0||age>120||(!p&&!initialTreatment))return;
+      if(p){p.name=name;p.age=age;p.phone=phone;p.notes=String(form.get('notes')||'').trim();}
+      else {
+        const sessions=freshSessions(),treatment={id:'main',name:initialTreatment,sessions};
+        const item={id:id(),name,age,phone,notes:String(form.get('notes')||'').trim(),createdAt:todayISO(),sessions,treatments:[treatment]};
+        patients.push(item);pid=item.id;
+      }
+      save();render();const next=e.submitter?.value;
+      if(next==='schedule'&&!p)sessionForm(pid,1,'main');
       else if(next==='pay')paymentForm(pid);
       else patientDetail(pid);
     });
   }
-  function patientDetail(pid) {
-    const p=getPatient(pid); if(!p)return;
-    const status=patientStatus(p);
-    const firstIncomplete=p.sessions.find(s=>s.status!=='completed');
-    const content=`<div class="info-grid"><div class="info"><label>Edad</label><div>${p.age} años</div></div><div class="info"><label>Teléfono</label><div>${esc(p.phone)}</div></div><div class="info"><label>Sesiones realizadas</label><div>${doneCount(p)} de 6</div></div><div class="info"><label>Estado</label><div>${pill(status.text,status.cls)}</div></div></div>
-    <div style="padding:0 23px 12px"><div class="small-note" style="font-weight:800;color:#777">OBSERVACIONES</div><p class="detail-notes">${esc(p.notes||'Sin observaciones registradas.')}</p></div>
-    <div class="patient-balance"><div><strong>${patientDebtCents(pid)>0?'PENDIENTE DE PAGO':'Estado de pagos'}</strong><div class="small-note">${patientDebtCents(pid)>0?`Saldo por cobrar: ${dollars(patientDebtCents(pid)/100)}`:'Sin saldos abiertos registrados en este expediente'}</div></div>${patientDebtCents(pid)>0?`<button class="btn sm danger" data-action="pay-charge" data-id="${esc(openCharges().find(ch=>ch.patientId===pid)?.id||'')}">Registrar abono ${icon('arrow',12)}</button>`:''}</div>
-    <div style="padding:0 23px 10px;display:flex;justify-content:space-between;align-items:center;gap:10px"><h3>Plan de 6 sesiones</h3>${doneCount(p)===6?pill('Completado','green'):pill(`${doneCount(p)}/6 realizadas`,'neutral')}</div>
-    <div class="sessions">${p.sessions.map(s=>{
-       const text=s.status==='completed'?`Realizada ${s.date?`el ${prettyDate(s.date)}`:''}`:s.status==='scheduled'?`${prettyDate(s.date)} · ${s.plannedMinutes?formatInterval(s.time,s.plannedMinutes):s.time}`:'Sin programar';
-       const isOverdue=s.status==='scheduled'&&daysUntil(s.date)<0;
-       const description=[s.areas?`<b>Áreas:</b> ${esc(s.areas)}`:null,s.plannedMinutes?`<b>Previsto:</b> ${s.plannedMinutes} min`:null,s.status==='completed'&&s.actualMinutes?`<b>Tiempo real:</b> ${s.actualMinutes} min`:null].filter(Boolean).join(' · ');
-       return `<div class="session ${s.status==='completed'?'done':''}"><span class="session-number">${s.status==='completed'?icon('check',17):s.n}</span><div class="session-main"><strong>Sesión ${s.n} ${isOverdue?pill('Vencida','amber'):s.status==='completed'?pill('Realizada','green'):''}</strong><small>${esc(text)}</small>${description?`<small class="session-extra">${description}</small>`:''}</div><div class="session-actions">${s.status==='completed'?`<button class="btn sm" data-action="edit-completed" data-id="${esc(pid)}" data-num="${s.n}">Editar detalles</button><button class="btn sm" data-action="reopen-session" data-id="${esc(pid)}" data-num="${s.n}">Corregir estado</button>`:s.status==='scheduled'?`<button class="btn sm" data-action="schedule" data-id="${esc(pid)}" data-num="${s.n}">Editar cita</button><button class="btn sm primary" data-action="complete" data-id="${esc(pid)}" data-num="${s.n}">Marcar realizada</button><button class="btn sm danger" data-action="unschedule" data-id="${esc(pid)}" data-num="${s.n}">Quitar cita</button>`:`${s.n===firstIncomplete?.n?`<button class="btn sm" data-action="record-completed" data-id="${esc(pid)}" data-num="${s.n}">Registrar realizada</button>`:''}<button class="btn sm primary" data-action="schedule" data-id="${esc(pid)}" data-num="${s.n}">${icon('plus',13)} Agendar</button>`}</div></div>`;
-    }).join('')}</div>`;
-    showModal(p.name,'Expediente de paciente · seguimiento de sesiones',content,
-      `<button class="btn danger" data-action="delete-patient" data-id="${esc(pid)}">Eliminar expediente</button><button class="btn" data-action="edit-patient" data-id="${esc(pid)}">Editar datos</button><button class="btn" data-action="payment-for" data-id="${esc(pid)}">${icon('wallet',14)} Registrar pago</button><button class="btn primary" data-action="schedule-next" data-id="${esc(pid)}">${icon('plus',14)} Próxima cita</button>`,true);
+  function treatmentForm(pid) {
+    const p=getPatient(pid);if(!p)return;
+    showModal('Agregar tratamiento',`${p.name} · Cada zona nueva inicia su propio plan de seis sesiones.`,
+      `<form id="treatmentForm" class="form-grid"><div class="field full"><label for="treatmentName">Zona o tratamiento *</label><input id="treatmentName" name="name" maxlength="60" required placeholder="Ej.: Axilas" list="treatmentSuggestions"><datalist id="treatmentSuggestions"><option value="Bikini"><option value="Axilas"><option value="Piernas"><option value="Brazos"><option value="Rostro"></datalist></div><div class="field full"><span class="small-note">El avance, las citas y los recordatorios de esta zona se llevarán por separado.</span></div></form>`,
+      `<button class="btn" data-action="open-patient" data-id="${esc(pid)}">Cancelar</button><button class="btn primary" type="submit" form="treatmentForm">Agregar zona ${icon('plus',14)}</button>`);
+    $('#treatmentForm').addEventListener('submit',e=>{
+      e.preventDefault();const name=String(new FormData(e.currentTarget).get('name')||'').trim().slice(0,60);
+      if(!name)return;
+      if(treatmentPlans(p).some(t=>t.name.toLocaleLowerCase('es')===name.toLocaleLowerCase('es'))){alert('Ese tratamiento ya está agregado a este expediente.');return;}
+      p.treatments.push({id:id(),name,sessions:freshSessions()});save();render();patientDetail(pid);toast(`${name} agregado al expediente.`);
+    });
   }
-  function recordCompletedSessionForm(pid,num) {
-    const p=getPatient(pid),s=p?.sessions[num-1];
-    const firstIncomplete=p?.sessions.find(x=>x.status!=='completed');
-    if(!p||!s||s.status!=='pending'||firstIncomplete?.n!==num)return;
-    showModal(`Registrar sesión ${num} realizada`,'Transcripción desde expediente de papel',
-      `<form id="historySessionForm" class="form-grid">
-      <div class="field"><label for="historyDate">Fecha en que se realizó *</label><input type="date" id="historyDate" name="date" required max="${todayISO()}" value="${esc(s.date&&daysUntil(s.date)<=0?s.date:todayISO())}"></div>
-      <div class="field"><label for="historyTime">Hora (opcional)</label><input type="time" id="historyTime" name="time"></div>
-      <div class="field full"><label for="historyAreas">ÁREA O ÁREAS ATENDIDAS *</label><input id="historyAreas" name="areas" maxlength="220" required autocomplete="off" placeholder="Ej.: Axilas, piernas completas y rostro"></div>
-      <div class="field"><label for="historyPlanned">Duración prevista (minutos, opcional)</label><input type="number" id="historyPlanned" name="planned" min="5" max="480" step="5"></div>
-      <div class="field"><label for="historyActual">Tiempo real (minutos, opcional)</label><input type="number" id="historyActual" name="actual" min="5" max="480" step="1"></div>
-      <div class="field full"><span class="small-note">Ingresá lo que aparece en el expediente. Si no anotaron la hora o la duración, podés dejar esos campos vacíos. Se registra en orden, una sesión a la vez.</span></div></form>`,
+  function patientDetail(pid) {
+    const p=getPatient(pid);if(!p)return;
+    const status=patientStatus(p),plans=treatmentPlans(p),totalDone=doneCount(p),totalSessions=plans.length*6;
+    const planMarkup=plans.map(plan=>{
+      const completed=doneCount(p,plan.id),firstIncomplete=plan.sessions.find(s=>s.status!=='completed');
+      const rows=plan.sessions.map(s=>{
+        const text=s.status==='completed'?`Realizada ${s.date?`el ${prettyDate(s.date)}`:''}`:s.status==='scheduled'?`${prettyDate(s.date)} · ${s.plannedMinutes?formatInterval(s.time,s.plannedMinutes):s.time}`:'Sin programar';
+        const isOverdue=s.status==='scheduled'&&daysUntil(s.date)<0;
+        const description=[s.areas?`<b>Áreas:</b> ${esc(s.areas)}`:null,s.plannedMinutes?`<b>Previsto:</b> ${s.plannedMinutes} min`:null,s.status==='completed'&&s.actualMinutes?`<b>Tiempo real:</b> ${s.actualMinutes} min`:null].filter(Boolean).join(' · ');
+        const attrs=`data-id="${esc(p.id)}" data-num="${s.n}" data-treatment="${esc(plan.id)}"`;
+        return `<div class="session ${s.status==='completed'?'done':''}"><span class="session-number">${s.status==='completed'?icon('check',17):s.n}</span><div class="session-main"><strong>Sesión ${s.n} ${isOverdue?pill('Vencida','amber'):s.status==='completed'?pill('Realizada','green'):''}</strong><small>${esc(text)}</small>${description?`<small class="session-extra">${description}</small>`:''}</div><div class="session-actions">${s.status==='completed'?`<button class="btn sm" data-action="edit-completed" ${attrs}>Editar detalles</button><button class="btn sm" data-action="reopen-session" ${attrs}>Corregir estado</button>`:s.status==='scheduled'?`<button class="btn sm" data-action="schedule" ${attrs}>Editar cita</button><button class="btn sm primary" data-action="complete" ${attrs}>Marcar realizada</button><button class="btn sm danger" data-action="unschedule" ${attrs}>Quitar cita</button>`:`${s.n===firstIncomplete?.n?`<button class="btn sm" data-action="record-completed" ${attrs}>Registrar realizada</button>`:''}<button class="btn sm primary" data-action="schedule" ${attrs}>${icon('plus',13)} Agendar</button>`}</div></div>`;
+      }).join('');
+      const next=plan.sessions.find(s=>s.status!=='completed');
+      return `<section class="treatment-card"><div class="treatment-head"><div><h3>${esc(plan.name)}</h3><p>${completed} de 6 sesiones realizadas · ${completed===6?'Tratamiento completo':next?.status==='scheduled'?'Próxima cita agendada':'Pendiente de agendar'}</p></div><button class="btn sm primary" data-action="schedule-next" data-id="${esc(p.id)}" data-treatment="${esc(plan.id)}">${icon('calendar',13)} ${next?.status==='scheduled'?'Ver próxima':'Agendar siguiente'}</button></div><div class="sessions">${rows}</div></section>`;
+    }).join('');
+    const next=allUpcoming().find(a=>a.patient.id===pid);
+    const content=`<div class="info-grid"><div class="info"><label>Edad</label><div>${p.age} años</div></div><div class="info"><label>Teléfono</label><div>${esc(p.phone)}</div></div><div class="info"><label>Avance total</label><div>${totalDone} de ${totalSessions} sesiones</div></div><div class="info"><label>Estado</label><div>${pill(status.text,status.cls)}</div></div></div>
+    <div style="padding:0 23px 12px"><div class="small-note" style="font-weight:800;color:#777">OBSERVACIONES GENERALES</div><p class="detail-notes">${esc(p.notes||'Sin observaciones registradas.')}</p></div>
+    <div class="patient-balance"><div><strong>${patientDebtCents(pid)>0?'PENDIENTE DE PAGO':'Estado de pagos'}</strong><div class="small-note">${patientDebtCents(pid)>0?`Saldo por cobrar: ${dollars(patientDebtCents(pid)/100)}`:'Sin saldos abiertos registrados en este expediente'}</div></div>${patientDebtCents(pid)>0?`<button class="btn sm danger" data-action="pay-charge" data-id="${esc(openCharges().find(ch=>ch.patientId===pid)?.id||'')}">Registrar abono ${icon('arrow',12)}</button>`:''}</div>
+    <div class="treatment-section-title"><div><h3>Tratamientos por zona</h3><p>Cada zona lleva su historial y sus seis sesiones por separado.</p></div><button class="btn primary" data-action="add-treatment" data-id="${esc(pid)}">${icon('plus',14)} Agregar zona</button></div>
+    <div class="treatment-plans">${planMarkup}</div>`;
+    showModal(p.name,'Expediente de paciente · tratamientos y seguimiento',content,
+      `<button class="btn danger" data-action="delete-patient" data-id="${esc(pid)}">Eliminar expediente</button><button class="btn" data-action="edit-patient" data-id="${esc(pid)}">Editar datos</button><button class="btn" data-action="payment-for" data-id="${esc(pid)}">${icon('wallet',14)} Registrar pago</button>${next?`<button class="btn primary" data-action="schedule-next" data-id="${esc(pid)}" data-treatment="${esc(next.session.treatmentId)}">${icon('plus',14)} Próxima cita</button>`:''}`,true);
+  }
+
+  function recordCompletedSessionForm(pid,num,treatmentId='main') {
+    const p=getPatient(pid),plan=p&&treatmentFor(p,treatmentId),sessions=plan?.sessions||[],s=sessions[num-1],firstIncomplete=sessions.find(x=>x.status!=='completed');
+    if(!p||!plan||!s||s.status!=='pending'||firstIncomplete?.n!==num)return;
+    showModal(`Registrar sesión ${num} realizada`,`${p.name} · ${plan.name} · Transcripción desde expediente de papel`,
+      `<form id="historySessionForm" class="form-grid"><div class="field"><label for="historyDate">Fecha en que se realizó *</label><input type="date" id="historyDate" name="date" required max="${todayISO()}" value="${esc(s.date&&daysUntil(s.date)<=0?s.date:todayISO())}"></div>
+      <div class="field"><label for="historyTime">Hora (opcional)</label><input type="time" id="historyTime" name="time"></div><div class="field full"><label for="historyAreas">ÁREA O ÁREAS ATENDIDAS *</label><input id="historyAreas" name="areas" maxlength="220" required autocomplete="off" value="${esc(s.areas||plan.name)}"></div>
+      <div class="field"><label for="historyPlanned">Duración prevista (minutos, opcional)</label><input type="number" id="historyPlanned" name="planned" min="5" max="480" step="5"></div><div class="field"><label for="historyActual">Tiempo real (minutos, opcional)</label><input type="number" id="historyActual" name="actual" min="5" max="480" step="1"></div><div class="field full"><span class="small-note">Este registro pertenece al plan de ${esc(plan.name)} y no altera las sesiones de otras zonas.</span></div></form>`,
       `<button class="btn" data-action="open-patient" data-id="${esc(pid)}">Volver</button><button class="btn primary" type="submit" form="historySessionForm">Guardar sesión realizada ${icon('check',15)}</button>`,true);
     $('#historySessionForm').addEventListener('submit',e=>{
-      e.preventDefault();const f=new FormData(e.currentTarget);
-      const date=String(f.get('date')||''),time=String(f.get('time')||'');
-      const areas=String(f.get('areas')||'').trim().slice(0,220);
-      const plannedRaw=String(f.get('planned')||''),actualRaw=String(f.get('actual')||'');
-      const planned=plannedRaw?asMinutes(plannedRaw):null,actual=actualRaw?asMinutes(actualRaw):null;
+      e.preventDefault();const f=new FormData(e.currentTarget),date=String(f.get('date')||''),time=String(f.get('time')||''),areas=String(f.get('areas')||'').trim().slice(0,220);
+      const plannedRaw=String(f.get('planned')||''),actualRaw=String(f.get('actual')||''),planned=plannedRaw?asMinutes(plannedRaw):null,actual=actualRaw?asMinutes(actualRaw):null;
       if(!date||daysUntil(date)>0){alert('La fecha no puede ser posterior a hoy.');return;}
-      const previousSession=p.sessions.slice(0,num-1).reverse().find(x=>x.status==='completed'&&x.date);
-      if(previousSession&&date<previousSession.date){alert('La fecha no puede ser anterior a la sesión realizada previamente.');return;}
-      if(!areas){alert('Indicá el área o las áreas atendidas.');return;}
+      const previous=sessions.slice(0,num-1).reverse().find(x=>x.status==='completed'&&x.date);
+      if(previous&&date<previous.date){alert('La fecha no puede ser anterior a la sesión previa de esta zona.');return;}
+      if(!areas){alert('Indicá las áreas atendidas.');return;}
       if(plannedRaw&&!planned){alert('La duración prevista debe estar entre 5 y 480 minutos.');return;}
       if(actualRaw&&!actual){alert('El tiempo real debe estar entre 5 y 480 minutos.');return;}
       s.date=date;s.time=time;s.status='completed';s.areas=areas;s.plannedMinutes=planned;s.actualMinutes=actual;
-      save();render();patientDetail(pid);toast('Sesión anterior guardada. Ya podés agendar la siguiente.');
+      save();render();patientDetail(pid);toast('Sesión de '+plan.name+' guardada.');
     });
   }
-  function sessionForm(pid,num) {
-    const p=getPatient(pid); if(!p)return;
-    const s=p.sessions[num-1]; if(!s || s.status==='completed')return;
-    showModal(`Programar sesión ${num}`,`${p.name} · Sesión ${num} de 6`,
+
+  function sessionForm(pid,num,treatmentId='main') {
+    const p=getPatient(pid),plan=p&&treatmentFor(p,treatmentId);if(!p||!plan)return;
+    const s=plan.sessions[num-1];if(!s||s.status==='completed')return;
+    showModal(`Programar ${plan.name} · sesión ${num}`,`${p.name} · Sesión ${num} de 6 para ${plan.name}`,
       `<form id="sessionForm" class="form-grid"><div class="field"><label for="sessionDate">Fecha de la cita *</label><input type="date" id="sessionDate" name="date" required value="${esc(s.date||todayISO())}"></div>
       <div class="field"><label for="sessionTime">Hora de inicio *</label><input type="time" id="sessionTime" name="time" required value="${esc(s.time||'09:00')}"></div>
-      <div class="field full"><label for="sessionAreas">ÁREA O ÁREAS A DEPILAR *</label><input id="sessionAreas" name="areas" maxlength="220" required autocomplete="off" placeholder="Ej.: Axilas, piernas completas y rostro" value="${esc(s.areas||'')}"><span class="areas-hint">Podés escribir una o varias, separadas por comas, o seleccionar las opciones rápidas.</span>${areaChips(s.areas)}</div>
-      <div class="field"><label for="sessionDuration">Duración prevista (minutos) *</label><input type="number" id="sessionDuration" name="duration" min="5" max="480" step="5" required value="${esc(s.plannedMinutes||45)}"></div>
-      <div class="field"><label>Horario estimado</label><div id="endTimePreview" class="session-summary" aria-live="polite">—</div></div>
-      <div class="field full"><span class="small-note">La duración prevista ayuda a evitar cruces de horario. Una cita pasada aparecerá como vencida hasta marcarla realizada. </span></div></form>`,
+      <div class="field full"><label for="sessionAreas">ÁREA O ÁREAS A DEPILAR *</label><input id="sessionAreas" name="areas" maxlength="220" required autocomplete="off" placeholder="Ej.: ${esc(plan.name)}" value="${esc(s.areas||plan.name)}"><span class="areas-hint">Esta sesión suma solo al plan de ${esc(plan.name)}. Para llevar otra zona por separado, agregala como tratamiento y programá su sesión.</span>${areaChips(s.areas||plan.name)}</div>
+      <div class="field"><label for="sessionDuration">Duración prevista (minutos) *</label><input type="number" id="sessionDuration" name="duration" min="5" max="480" step="5" required value="${esc(s.plannedMinutes||45)}"></div><div class="field"><label>Horario estimado</label><div id="endTimePreview" class="session-summary" aria-live="polite">—</div></div>
+      <div class="field full"><span class="small-note">Para llevar el avance separado, agregá cada zona al expediente y programá sus sesiones desde su propia tarjeta.</span></div></form>`,
       `<button class="btn" data-action="open-patient" data-id="${esc(pid)}">Volver</button><button class="btn" type="submit" name="afterSave" value="stay" form="sessionForm">Guardar cita ${icon('check',15)}</button><button class="btn primary" type="submit" name="afterSave" value="pay" form="sessionForm">Guardar y registrar pago ${icon('wallet',14)}</button>`,true);
-    const updateEnd=()=> {const time=$('#sessionTime').value,mins=Number($('#sessionDuration').value),start=timeToMinutes(time);$('#endTimePreview').textContent=Number.isFinite(start)&&mins>=5&&mins<=480&&start+mins<=1440?formatInterval(time,mins):'Verificá hora y duración';};
+    const updateEnd=()=>{const time=$('#sessionTime').value,mins=Number($('#sessionDuration').value),start=timeToMinutes(time);$('#endTimePreview').textContent=Number.isFinite(start)&&mins>=5&&mins<=480&&start+mins<=1440?formatInterval(time,mins):'Verificá hora y duración';};
     $('#sessionTime').addEventListener('input',updateEnd);$('#sessionDuration').addEventListener('input',updateEnd);updateEnd();
-    $('#sessionAreas').addEventListener('input',()=>{
-      const selected=$('#sessionAreas').value.split(/[,;]+/).map(x=>x.trim().toLocaleLowerCase('es'));
-      document.querySelectorAll('#sessionForm .area-chip').forEach(b=>{const active=selected.includes(b.dataset.area.toLocaleLowerCase('es'));b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));});
-    });
+    $('#sessionAreas').addEventListener('input',()=>{const selected=$('#sessionAreas').value.split(/[,;]+/).map(x=>x.trim().toLocaleLowerCase('es'));document.querySelectorAll('#sessionForm .area-chip').forEach(b=>{const active=selected.includes(b.dataset.area.toLocaleLowerCase('es'));b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));});});
     $('#sessionForm').addEventListener('submit',e=>{
-      e.preventDefault(); const f=new FormData(e.currentTarget); const date=String(f.get('date')||''),time=String(f.get('time')||'');
-      const areas=String(f.get('areas')||'').trim().slice(0,220),duration=asMinutes(f.get('duration'));
-      if(!date||!time) {alert('Elegí una fecha y hora válidas.'); return;}
-      if(!areas) {alert('Indicá el área o las áreas a depilar.'); return;}
+      e.preventDefault();const f=new FormData(e.currentTarget),date=String(f.get('date')||''),time=String(f.get('time')||''),areas=String(f.get('areas')||'').trim().slice(0,220),duration=asMinutes(f.get('duration'));
+      if(!date||!time){alert('Elegí una fecha y hora válidas.');return;}
+      if(!areas){alert('Indicá el área o las áreas a depilar.');return;}
       if(!duration||timeToMinutes(time)+duration>1440){alert('Elegí una duración válida que termine dentro del mismo día.');return;}
       const start=timeToMinutes(time),end=start+duration;
-      const conflicts=allAppointments().filter(a=>!(a.patient.id===pid&&a.session.n===num)&&a.session.date===date&&start<timeToMinutes(a.session.time)+(asMinutes(a.session.plannedMinutes)||45)&&end>timeToMinutes(a.session.time));
+      const conflicts=allAppointments().filter(a=>!(a.patient.id===pid&&a.session.treatmentId===plan.id&&a.session.n===num)&&a.session.date===date&&start<timeToMinutes(a.session.time)+(asMinutes(a.session.plannedMinutes)||45)&&end>timeToMinutes(a.session.time));
       if(conflicts.length&&!confirm(`Aviso: el horario se cruza con ${plural(conflicts.length,'cita')} de ${conflicts.map(a=>a.patient.name).join(', ')}. ¿Querés programar igualmente?`))return;
       s.date=date;s.time=time;s.status='scheduled';s.areas=areas;s.plannedMinutes=duration;s.actualMinutes=null;
-      save();closeModal();render();
-      if(e.submitter?.value==='pay'){paymentForm(pid);toast('Cita guardada. Ahora podés registrar el pago.');}
-      else {patientDetail(pid);toast('Cita guardada: áreas y duración registradas.');}
-      checkBrowserReminders();
+      save();closeModal();render();if(e.submitter?.value==='pay'){paymentForm(pid);toast('Cita guardada. Ahora podés registrar el pago.');}else{patientDetail(pid);toast('Cita de '+plan.name+' guardada.');}checkBrowserReminders();
     });
   }
-  function completionForm(pid,num,edit=false) {
-    const p=getPatient(pid),s=p?.sessions[num-1];if(!p||!s)return;
-    if(edit&&s.status!=='completed')return;
-    if(!edit&&s.status!=='scheduled')return;
-    showModal(edit?`Editar sesión ${num}`:`Finalizar sesión ${num}`,`${p.name} · Registro del tiempo real`,
-      `<form id="completionForm" class="form-grid">
-      <div class="field full"><div class="session-summary"><strong>Áreas:</strong> ${esc(s.areas||'Sin especificar')}<br><strong>Fecha y hora:</strong> ${esc(s.date?`${prettyDate(s.date)} · ${s.time}`:'Sin registro')}<br><strong>Duración prevista:</strong> ${s.plannedMinutes?`${s.plannedMinutes} min`:'No registrada'}</div></div>
-      <div class="field full"><label for="actualMinutes">Tiempo que duró realmente la sesión (minutos) *</label><input type="number" id="actualMinutes" name="actualMinutes" min="5" max="480" step="1" placeholder="Ej.: 50" required value="${esc(s.actualMinutes||'')}"><span class="areas-hint">Ingresá el tiempo real. No se calcula automáticamente porque puede diferir de lo previsto.</span></div>
-      ${edit?`<div class="field full"><label for="finishedAreas">Área o áreas atendidas</label><input id="finishedAreas" name="areas" maxlength="220" required value="${esc(s.areas||'')}"></div>`:''}
-      </form>`,
-      `<button class="btn" data-action="open-patient" data-id="${esc(pid)}">Cancelar</button><button class="btn primary" type="submit" form="completionForm">${edit?'Guardar detalles':'Marcar como realizada'} ${icon('check',15)}</button>`);
+
+  function completionForm(pid,num,edit=false,treatmentId='main') {
+    const p=getPatient(pid),plan=p&&treatmentFor(p,treatmentId),s=plan?.sessions[num-1];if(!p||!plan||!s)return;
+    if(edit&&s.status!=='completed')return;if(!edit&&s.status!=='scheduled')return;
+    showModal(edit?`Editar sesión ${num} · ${plan.name}`:`Finalizar sesión ${num} · ${plan.name}`,`${p.name} · Registro del tiempo real`,
+      `<form id="completionForm" class="form-grid"><div class="field full"><div class="session-summary"><strong>Tratamiento:</strong> ${esc(plan.name)}<br><strong>Áreas:</strong> ${esc(s.areas||'Sin especificar')}<br><strong>Fecha y hora:</strong> ${esc(s.date?`${prettyDate(s.date)} · ${s.time}`:'Sin registro')}<br><strong>Duración prevista:</strong> ${s.plannedMinutes?`${s.plannedMinutes} min`:'No registrada'}</div></div>
+      <div class="field full"><label for="actualMinutes">Tiempo real de esta visita (minutos) *</label><input type="number" id="actualMinutes" name="actualMinutes" min="5" max="480" step="1" placeholder="Ej.: 50" required value="${esc(s.actualMinutes||'')}"></div>
+      ${edit?`<div class="field full"><label for="finishedAreas">Área o áreas atendidas</label><input id="finishedAreas" name="areas" maxlength="220" required value="${esc(s.areas||plan.name)}"></div>`:''}</form>`,
+      `<button class="btn" data-action="open-patient" data-id="${esc(pid)}">Cancelar</button><button class="btn primary" type="submit" form="completionForm">${edit?'Guardar detalles':'Marcar realizada'} ${icon('check',15)}</button>`);
     $('#completionForm').addEventListener('submit',e=>{
       e.preventDefault();const f=new FormData(e.currentTarget),actual=asMinutes(f.get('actualMinutes'));
       if(!actual){alert('Ingresá los minutos reales entre 5 y 480.');return;}
       if(edit){const areas=String(f.get('areas')||'').trim().slice(0,220);if(!areas){alert('Ingresá las áreas atendidas.');return;}s.areas=areas;}
-      s.actualMinutes=actual;s.status='completed';save();render();patientDetail(pid);toast(edit?'Detalles de la sesión actualizados.':'Sesión realizada y tiempo registrado.');
+      s.actualMinutes=actual;s.status='completed';save();render();patientDetail(pid);toast(edit?'Detalles de la sesión actualizados.':'Sesión de '+plan.name+' realizada.');
     });
   }
-  function scheduleNext(pid) {
-    const p=getPatient(pid); if(!p)return;
-    const firstPending=p.sessions.find(s=>s.status==='pending');
-    if(firstPending) sessionForm(pid,firstPending.n);
-    else patientDetail(pid);
+    function scheduleNext(pid,treatmentId=null) {
+    const p=getPatient(pid);if(!p)return;
+    const plan=treatmentId?treatmentFor(p,treatmentId):treatmentPlans(p).find(t=>t.sessions.some(s=>s.status!=='completed'));
+    if(!plan)return patientDetail(pid);
+    const next=plan.sessions.find(s=>s.status!=='completed');
+    if(!next)return patientDetail(pid);
+    if(next.status==='scheduled')return patientDetail(pid);
+    sessionForm(pid,next.n,plan.id);
   }
   function renderPayments() {
     if(currentRole!=='maestro')return `${notice}<div class="page-head"><div><h1>Acceso restringido.</h1><p class="subtitle">La Caja está disponible solo para el usuario Maestro.</p></div></div>`;
@@ -1174,30 +1204,31 @@
     const btn=e.target.closest('[data-view], [data-action], [data-alert-tab]');if(!btn)return;
     if(btn.dataset.alertTab){alertsTab=btn.dataset.alertTab;render();return;}
     if(btn.dataset.view){view=btn.dataset.view;render();return;}
-    const action=btn.dataset.action, pid=btn.dataset.id,num=Number(btn.dataset.num);
+    const action=btn.dataset.action, pid=btn.dataset.id,num=Number(btn.dataset.num),treatmentId=btn.dataset.treatment||'main';
     if(action==='new-patient')return patientForm();
     if(action==='close-modal')return closeModal();
     if(action==='open-patient')return patientDetail(pid);
     if(action==='edit-patient')return patientForm(pid);
-    if(action==='schedule-next')return scheduleNext(pid);
-    if(action==='record-completed')return recordCompletedSessionForm(pid,num);
-    if(action==='schedule')return sessionForm(pid,num);
+    if(action==='schedule-next')return scheduleNext(pid,btn.dataset.treatment||null);
+    if(action==='add-treatment')return treatmentForm(pid);
+    if(action==='record-completed')return recordCompletedSessionForm(pid,num,treatmentId);
+    if(action==='schedule')return sessionForm(pid,num,treatmentId);
     if(action==='complete'){
-      const p=getPatient(pid),s=p?.sessions[num-1];if(!s)return;
-      return completionForm(pid,num);
+      const p=getPatient(pid),s=p&&sessionsFor(p,treatmentId)[num-1];if(!s)return;
+      return completionForm(pid,num,false,treatmentId);
     }
-    if(action==='edit-completed')return completionForm(pid,num,true);
+    if(action==='edit-completed')return completionForm(pid,num,true,treatmentId);
     if(action==='toggle-area'){
       const input=$('#sessionAreas');if(!input)return;const area=btn.dataset.area;let list=input.value.split(/[,;]+/).map(t=>t.trim()).filter(Boolean);const i=list.findIndex(t=>t.toLocaleLowerCase('es')===area.toLocaleLowerCase('es'));if(i>=0)list.splice(i,1);else list.push(area);input.value=list.join(', ');input.dispatchEvent(new Event('input',{bubbles:true}));input.focus();return;
     }
     if(action==='unschedule'){
-      const p=getPatient(pid),s=p?.sessions[num-1];if(!s)return;
+      const p=getPatient(pid),s=p&&sessionsFor(p,treatmentId)[num-1];if(!s)return;
       if(!confirm('¿Quitar esta fecha de la agenda? La sesión quedará sin programar.'))return;
       s.status='pending';s.date='';s.time='';s.actualMinutes=null;save();render();patientDetail(pid);return;
     }
     if(action==='delete-patient'){
       const p=getPatient(pid); if(!p)return;
-      if(!confirm(`¿Eliminar el expediente y las 6 sesiones de ${p.name}? Los movimientos de caja ya registrados se conservarán. Esta acción no se puede deshacer.`))return;
+      if(!confirm(`¿Eliminar el expediente y sus ${treatmentPlans(p).length} tratamientos de ${p.name}? Los movimientos de caja ya registrados se conservarán. Esta acción no se puede deshacer.`))return;
       const pendingCharges=patientCharges(pid).filter(ch=>chargeBalanceCents(ch)>0);
       if(pendingCharges.length){alert('Este expediente tiene cobros con saldo pendiente. Resolvé primero esos cobros para conservar el saldo correcto.');return;}
       patients=patients.filter(x=>x.id!==pid);save();closeModal();render();return;
@@ -1220,8 +1251,8 @@
     if(action==='restore')return alert('La importación masiva está desactivada en producción para proteger los datos compartidos.');
     if(action==='calendar-today'){monthDate=new Date();monthDate.setDate(1);selectedDay=todayISO();render();return;}
     if(action==='reopen-session'){
-      const p=getPatient(pid),s=p?.sessions[num-1];if(!s||s.status!=='completed')return;
-      if(!confirm(`¿Corregir la sesión ${num}? Volverá a estar sin programar.`))return;
+      const p=getPatient(pid),s=p&&sessionsFor(p,treatmentId)[num-1];if(!s||s.status!=='completed')return;
+      if(!confirm(`¿Corregir la sesión ${num} de ${treatmentFor(p,treatmentId).name}? Volverá a estar sin programar.`))return;
       s.status='pending';s.date='';s.time='';s.actualMinutes=null;save();render();patientDetail(pid);toast('La sesión volvió a quedar pendiente.');return;
     }
     if(action==='enable-notifications')return enableNotifications();
