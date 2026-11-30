@@ -1081,6 +1081,7 @@
         selected.paidCents=Number(data.paidCents)||0;
       }else{
         payments.push(payment);savePayments();
+        selected.paidCents=chargePaidCents(selected)+cents(paid);saveCharges();
       }
       closeModal();render();
       toast(chargeBalanceCents(selected)>0?`Pago parcial registrado. Falta cobrar ${dollars(chargeBalanceCents(selected)/100)}.`:'Pago total registrado. Saldo cancelado.');
